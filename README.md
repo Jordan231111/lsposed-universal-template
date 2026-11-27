@@ -7,7 +7,7 @@ Activity hooks. The example menu value has no effect until a consuming module im
 
 ## Supported foundation
 
-- Application/context bootstrap, exact package/process scope, and lifecycle-bound overlay.
+- Application/context bootstrap, exact package/process scope, and a lifecycle-bound [responsive feature menu](docs/MOD_MENU_STYLE.md).
 - Persistent bool and numeric controls, explicit numeric steps, direct input, and live updates.
 - ShadowHook shared-mode infrastructure and event-driven native-library discovery.
 - Optional compiled IL2CPP helpers: opaque metadata, full method signatures, typed field APIs,

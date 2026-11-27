@@ -34,6 +34,11 @@ def main():
 
     def find(root, text):
         matches = [n for n in root.iter("node") if n.get("text") == text]
+        if not matches:
+            matches = [n for n in root.iter("node") if n.get("content-desc") == text]
+        if not matches:
+            matches = [n for n in root.iter("node") if n.get("class") == "android.widget.Button"
+                       and n.get("text", "").casefold() == text.casefold()]
         assert len(matches) == 1, (text, [n.get("text") for n in root.iter("node") if n.get("text")])
         return matches[0]
 
@@ -47,7 +52,7 @@ def main():
     def open_panel():
         root = tree()
         if not any(n.get("text") == "Template QA" for n in root.iter("node")):
-            tap(find(root, "Nyx"))
+            tap(find(root, "Toggle feature menu"))
 
     def toggle(label):
         root = tree()
@@ -75,7 +80,17 @@ def main():
 
     try:
         adb("shell", "am", "force-stop", host)
-        start(); open_panel(); click("Reset"); click("Status")
+        start()
+        bubble = find(tree(), "Toggle feature menu")
+        tap(bubble)
+        click("hide")
+        hidden = tree()
+        assert find(hidden, "Show menu").get("bounds") == bubble.get("bounds")
+        assert not any(n.get("text") == "Template QA" for n in hidden.iter("node"))
+        tap(bubble)
+        find(tree(), "Template QA")
+        checks.append("hide and reopen at the last bubble position")
+        click("Reset"); click("Status")
         assert any("Native helpers: available" in n.get("text", "") for n in tree().iter("node"))
         checks.append("API102 embedded bootstrap and native JNI status")
         click("Example multiplier: 1.0")

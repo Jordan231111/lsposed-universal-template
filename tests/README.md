@@ -73,6 +73,11 @@ it changes only fixture settings. It checks exact entry, independent controls, p
 Activity recreation, both orientations and background/resume. Root is used only to read the
 fixture's settings file; the embedded module loads through LSPatch without a root injector.
 
+To check a long menu, register enough features to fill several screens. Scroll midway down
+the list and resize the window until the column count changes. The first visible feature
+should stay in the first row. Increase the system text size, then hide and reopen the menu
+and check that the same controls and values are visible.
+
 Uninstall the generated host when finished and remove its ignored build directory. Never install
 an unconfigured template over an unrelated module that happens to use the same package name.
 See [verification procedures](../docs/VALIDATION.md) for coverage and limitations.
