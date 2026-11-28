@@ -68,15 +68,27 @@ public:
     }
     void retire() {
         runtime.invalidate();
-        phase.store(Phase::retired, std::memory_order_release);
+        {
+            std::lock_guard lock(mutex);
+            phase.store(Phase::retired, std::memory_order_release);
+        }
         changed.notify_one();
     }
     void witness() {
-        if (!observed.exchange(true, std::memory_order_acq_rel)) changed.notify_one();
+        if (observed.load(std::memory_order_acquire)) return;
+        {
+            // Change the wait predicate under the same mutex used by changed.wait().
+            std::lock_guard lock(mutex);
+            if (observed.exchange(true, std::memory_order_acq_rel)) return;
+        }
+        changed.notify_one();
     }
     void loaded(const native_utils::ModuleInfo& image);
     void stop() {
-        stopping.store(true, std::memory_order_release);
+        {
+            std::lock_guard lock(mutex);
+            stopping.store(true, std::memory_order_release);
+        }
         changed.notify_one();
         library.stop();
         runtime.invalidate();
@@ -197,7 +209,10 @@ bool start_observer(const std::string& name, std::string& error) {
         error = "Old observer hooks remain; restart the target process";
         return false;
     }
-    self.error.clear();
+    {
+        std::lock_guard lock(self.mutex);
+        self.error.clear();
+    }
     self.name = name;
     self.observed.store(false);
     self.stopping.store(false);

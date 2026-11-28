@@ -30,7 +30,8 @@ final class OverlayFeatures extends BaseAdapter {
     private final ListView list;
     private final Context context;
     private final Consumer<Feature> editNumber;
-    private final List<Feature> features = FeatureRegistry.features();
+    private long catalogRevision = FeatureRegistry.catalogRevision();
+    private List<Feature> features = FeatureRegistry.features();
     private int columns;
 
     OverlayFeatures(ListView list, int columns, Consumer<Feature> editNumber) {
@@ -48,7 +49,12 @@ final class OverlayFeatures extends BaseAdapter {
         restoreScroll(anchor, offset);
     }
 
-    int firstFeature() { return Math.min(list.getFirstVisiblePosition() * columns, features.size()); }
+    int firstFeature() {
+        View first = list.getChildAt(0);
+        if (first == null) return 0;
+        // Read the feature bound to this recycled row. A footer anchors at the end of the list.
+        return first.getTag() instanceof Integer index ? index : features.size();
+    }
     int firstOffset() { return list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop() - list.getPaddingTop(); }
     void restoreScroll(int feature, int offset) {
         int row = feature >= features.size() ? getCount() : feature / columns;
@@ -111,12 +117,22 @@ final class OverlayFeatures extends BaseAdapter {
                 line.addView(second == null ? new Space(context) : cell(second), lp);
             }
         }
+        line.setTag(row * columns);
         ((Cell) line.getChildAt(0)).bind(first);
         if (second != null) ((Cell) line.getChildAt(1)).bind(second);
         return line;
     }
 
     void refreshVisible() {
+        long revision = FeatureRegistry.catalogRevision();
+        if (catalogRevision != revision) {
+            int anchor = firstFeature(), offset = firstOffset();
+            catalogRevision = revision;
+            features = FeatureRegistry.features();
+            notifyDataSetChanged();
+            restoreScroll(anchor, offset);
+            return;
+        }
         for (int i = 0; i < list.getChildCount(); ++i) {
             View child = list.getChildAt(i);
             if (!(child instanceof LinearLayout line)) continue;
@@ -186,16 +202,41 @@ final class OverlayFeatures extends BaseAdapter {
             bar.setProgressTintList(tint);
             bar.setThumbTintList(tint);
             bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF3A3550));
-            minus.setOnClickListener(v -> FeatureRegistry.setFloat(feature.key, (float) (FeatureRegistry.getFloat(feature.key) - step)));
-            plus.setOnClickListener(v -> FeatureRegistry.setFloat(feature.key, (float) (FeatureRegistry.getFloat(feature.key) + step)));
+            minus.setOnClickListener(v -> stepBy(-1));
+            plus.setOnClickListener(v -> stepBy(1));
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                    if (fromUser) FeatureRegistry.previewFloat(feature.key, progress == bar.getMax() ? feature.max
-                            : (float) (feature.min + progress * step));
+                    if (fromUser) FeatureRegistry.previewFloat(feature.key, valueAt(progress));
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
                 @Override public void onStopTrackingTouch(SeekBar seekBar) { FeatureRegistry.commit(); }
             });
+        }
+        private int positionOf(float value) {
+            if (value <= feature.min) return 0;
+            if (value >= feature.max) return bar.getMax();
+            return (int) Math.round(((double) value - feature.min) / step);
+        }
+        private float valueAt(int position) {
+            return position == bar.getMax() ? feature.max : (float) (feature.min + position * step);
+        }
+        private void stepBy(int direction) {
+            float current = FeatureRegistry.getFloat(feature.key);
+            if (feature.step == 0) {
+                FeatureRegistry.setFloat(feature.key, (float) (current + direction * step));
+                return;
+            }
+            int position = positionOf(current);
+            int end = direction > 0 ? bar.getMax() : 0;
+            // The last interval may be shorter than a step. Also skip ticks equal at float precision.
+            while (position != end) {
+                position += direction;
+                float next = valueAt(position);
+                if (next != current) {
+                    FeatureRegistry.setFloat(feature.key, next);
+                    return;
+                }
+            }
         }
         @Override void bind(Feature f) {
             if (feature != f) {
@@ -216,7 +257,7 @@ final class OverlayFeatures extends BaseAdapter {
             label.setText(text);
             label.setContentDescription("Edit " + text);
             bar.setContentDescription(text);
-            int progress = value == feature.max ? bar.getMax() : (int) Math.round(((double) value - feature.min) / step);
+            int progress = positionOf(value);
             if (bar.getProgress() != progress) bar.setProgress(progress);
         }
     }

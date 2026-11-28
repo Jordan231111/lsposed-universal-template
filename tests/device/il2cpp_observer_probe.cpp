@@ -43,8 +43,15 @@ int main(int argc, char** argv) {
         if (lifetime == 0) passed &= il2cpp::start_observer(argv[1], error);
     }
     il2cpp::stop_observer();
+    // Cancellation must also join a worker that has seen the library but no invocation.
+    for (int i = 0; i < 4 && passed; ++i) {
+        passed &= il2cpp::start_observer(argv[1], error);
+        passed &= until([] { return il2cpp::observer_status() == "waiting for a managed invocation"; });
+        il2cpp::stop_observer();
+        passed &= il2cpp::observed_runtime() == nullptr && il2cpp::observer_status() == "disabled/stopped";
+    }
     dlclose(library);
     std::cout << "{\"passed\":" << (passed ? "true" : "false")
-              << ",\"readiness_required\":true,\"shutdown_and_restart_lifetimes\":2}\n";
+              << ",\"readiness_required\":true,\"shutdown_and_restart_lifetimes\":2,\"cancelled_waits\":4}\n";
     return passed ? 0 : 6;
 }

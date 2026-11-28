@@ -97,6 +97,20 @@ public class ContractChecks {
                 default -> EngineDetector.Engine.JAVA;
             };
             check(EngineDetector.detect(context) == expected, "Packaged engine evidence: " + test);
+            if (test.equals("engine_late_split")) {
+                var session = new EngineDetector.Session();
+                info.splitSourceDirs = new String[]{split.getPath()};
+                check(session.inspect(context).engine == EngineDetector.Engine.UNKNOWN, "Incomplete split is inconclusive");
+                try (var zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(split))) {
+                    zip.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libgodot_android.so"));
+                    zip.closeEntry();
+                }
+                var detection = session.inspect(context);
+                check(detection.engine == EngineDetector.Engine.GODOT && detection.evidence.contains("libgodot_android.so"),
+                      "Late readable split must contribute evidence in the same session");
+                info.splitSourceDirs = null;
+                check(session.inspect(context).engine == EngineDetector.Engine.JAVA, "Removed split must leave the evidence set");
+            }
             if (split.exists()) check(split.delete(), "Remove split fixture");
             check(apk.delete() && directory.delete(), "Remove engine fixture");
             return;
@@ -178,6 +192,21 @@ public class ContractChecks {
                 FeatureRegistry.setFloat("later", 3f);
                 FeatureRegistry.register(FeatureRegistry.Feature.number("later", "Renamed", 1f, 1f, 10f));
                 check(FeatureRegistry.getFloat("later") == 3f, "Re-registering must not overwrite current state");
+                break;
+            case "narrowed_bounds":
+                File saved = storage();
+                FeatureRegistry.register(FeatureRegistry.Feature.number("bounded", "Amount", 1, 0, 20));
+                FeatureRegistry.setFloat("bounded", 18);
+                long previousCatalog = FeatureRegistry.catalogRevision();
+                java.util.concurrent.atomic.AtomicInteger updates = new java.util.concurrent.atomic.AtomicInteger();
+                FeatureRegistry.Listener listener = key -> updates.incrementAndGet();
+                FeatureRegistry.addListener(listener);
+                FeatureRegistry.addListener(listener);
+                FeatureRegistry.register(FeatureRegistry.Feature.number("bounded", "Revised", 1, 0, 5));
+                check(FeatureRegistry.getFloat("bounded") == 5, "New bounds must apply to the live value");
+                check(Files.readString(saved.toPath()).contains("\"bounded\":5.0"), "Corrected value must persist");
+                check(FeatureRegistry.catalogRevision() != previousCatalog && updates.get() == 1,
+                      "A definition change must notify a registered listener exactly once");
                 break;
             case "preview_commit":
                 File destination = storage();

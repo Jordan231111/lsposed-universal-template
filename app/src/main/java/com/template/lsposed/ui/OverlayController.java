@@ -43,15 +43,7 @@ public final class OverlayController {
     private final Application app;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Rect bounds = new Rect();
-    private final ViewTreeObserver.OnGlobalLayoutListener windowLayout = this::syncGeometry;
-    private final Runnable recoverOverlay = new Runnable() {
-        @Override public void run() {
-            if (currentActivity != null) {
-                ensureOverlayAlive();
-                mainHandler.postDelayed(this, 2500);
-            }
-        }
-    };
+    private final ViewTreeObserver.OnGlobalLayoutListener windowLayout = this::ensureOverlayAlive;
 
     private int densityDpi;
     private float fontScale;
@@ -102,8 +94,6 @@ public final class OverlayController {
             @Override public void onActivityResumed(Activity activity) {
                 currentActivity = activity;
                 ensureOverlayAlive();
-                mainHandler.removeCallbacks(recoverOverlay);
-                mainHandler.postDelayed(recoverOverlay, 2500);
             }
             @Override public void onActivityPaused(Activity activity) {
                 hideOverlay(activity);
@@ -124,9 +114,15 @@ public final class OverlayController {
         Activity target = currentActivity;
         if (target == null) return;
 
-        ViewGroup root = (ViewGroup) target.getWindow().getDecorView();
-        if (attachedActivity != target || tagView == null || tagView.getParent() != root) {
+        if (!(target.getWindow().getDecorView() instanceof ViewGroup root)) return;
+        if (attachedActivity != target || overlayRoot != root) {
             detachOverlay();
+            attachedActivity = target;
+            overlayRoot = root;
+            root.getViewTreeObserver().addOnGlobalLayoutListener(windowLayout);
+        }
+        if (tagView == null || tagView.getParent() != root) {
+            clearOverlayViews();
             showOverlay(target);
             return;
         }
@@ -141,12 +137,11 @@ public final class OverlayController {
             tagView.bringToFront();
             panelView.bringToFront();
         }
+        syncGeometry();
     }
 
     private void showOverlay(Activity target) {
         try {
-            attachedActivity = target;
-            overlayRoot = (ViewGroup) target.getWindow().getDecorView();
             Configuration config = target.getResources().getConfiguration();
             densityDpi = config.densityDpi;
             fontScale = config.fontScale;
@@ -158,13 +153,12 @@ public final class OverlayController {
                 return insets;
             });
             attachChild(tagView, dp(48), dp(48));
-            overlayRoot.getViewTreeObserver().addOnGlobalLayoutListener(windowLayout);
             syncGeometry();
             if (TemplateConfig.VERBOSE_LOGS) {
                 Log.i(TemplateConfig.LOG_TAG, "Overlay attached to " + target.getClass().getName());
             }
         } catch (Throwable t) {
-            detachOverlay();
+            clearOverlayViews();
             if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Overlay attach failed", t);
         }
     }
@@ -538,31 +532,33 @@ public final class OverlayController {
     }
 
     private void rebuildForScaleChange() {
-        Activity target = attachedActivity;
-        detachOverlay();
-        if (target != null && target == currentActivity) showOverlay(target);
+        clearOverlayViews();
+        ensureOverlayAlive();
     }
 
     private void hideOverlay(Activity activity) {
         if (currentActivity == activity) {
             currentActivity = null;
-            mainHandler.removeCallbacks(recoverOverlay);
         }
         if (attachedActivity == activity) detachOverlay();
     }
 
     private void detachOverlay() {
-        mainHandler.removeCallbacks(scaleUpdate);
-        scaleUpdatePending = false;
         if (overlayRoot != null && overlayRoot.getViewTreeObserver().isAlive()) {
             overlayRoot.getViewTreeObserver().removeOnGlobalLayoutListener(windowLayout);
         }
+        clearOverlayViews();
+        overlayRoot = null;
+        attachedActivity = null;
+    }
+
+    private void clearOverlayViews() {
+        mainHandler.removeCallbacks(scaleUpdate);
+        scaleUpdatePending = false;
         closePanel();
         detachFromParent(tagView);
         tagView = null;
         tagDrag = null;
-        overlayRoot = null;
-        attachedActivity = null;
         bounds.setEmpty();
     }
 

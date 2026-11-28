@@ -33,8 +33,6 @@ public final class Bootstrap {
 
         FeatureRegistry.initialize(app);
 
-        detectEngine(app, ENGINE_DETECTION_RETRIES);
-
         // Mirror the enable/native toggles into the native worker so users can flip them live.
         FeatureRegistry.addListener(key -> {
             if (FeatureRegistry.KEY_ENABLED.equals(key) || FeatureRegistry.KEY_NATIVE_HOOKS.equals(key)) {
@@ -53,26 +51,31 @@ public final class Bootstrap {
                 new Handler(Looper.getMainLooper()).post(() -> OverlayController.attach(app));
             }
         }
+        Thread detector = new Thread(() -> detectEngine(app), "TemplateEngineScan");
+        detector.setDaemon(true);
+        detector.start();
     }
 
-    private static void detectEngine(Context app, int retriesRemaining) {
+    private static void detectEngine(Context app) {
+        EngineDetector.Session session = new EngineDetector.Session();
         try {
-            EngineDetector.Engine engine = EngineDetector.detect(app);
-            FeatureState.setEngineLabel(engine.name().toLowerCase(Locale.US));
-            if ((engine == EngineDetector.Engine.NATIVE || engine == EngineDetector.Engine.UNKNOWN) && retriesRemaining > 0) {
-                new Handler(Looper.getMainLooper()).postDelayed(
-                        () -> detectEngine(app, retriesRemaining - 1),
-                        ENGINE_DETECTION_RETRY_MS);
-                return;
+            for (int attempt = 0; ; attempt++) {
+                EngineDetector.Detection result = session.inspect(app);
+                FeatureState.setEngineLabel(result.engine.name().toLowerCase(Locale.US));
+                boolean ambiguous = result.engine == EngineDetector.Engine.NATIVE
+                        || result.engine == EngineDetector.Engine.UNKNOWN;
+                if (!ambiguous || attempt == ENGINE_DETECTION_RETRIES) {
+                    if (TemplateConfig.VERBOSE_LOGS) {
+                        Log.i(TemplateConfig.LOG_TAG, "Detected engine=" + result.engine + " evidence=" + result.evidence);
+                    }
+                    return;
+                }
+                Thread.sleep(ENGINE_DETECTION_RETRY_MS);
             }
-            if (TemplateConfig.VERBOSE_LOGS) {
-                Log.i(TemplateConfig.LOG_TAG, "Detected engine=" + engine
-                        + " evidence=" + EngineDetector.evidence(app));
-            }
-        } catch (Throwable t) {
-            if (TemplateConfig.VERBOSE_LOGS) {
-                Log.w(TemplateConfig.LOG_TAG, "Engine detection failed", t);
-            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException | LinkageError failure) {
+            if (TemplateConfig.VERBOSE_LOGS) Log.w(TemplateConfig.LOG_TAG, "Engine detection failed", failure);
         }
     }
 

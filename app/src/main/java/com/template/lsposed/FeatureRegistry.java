@@ -99,9 +99,10 @@ public final class FeatureRegistry {
     private static final CopyOnWriteArrayList<String> ORDER = new CopyOnWriteArrayList<>();
     private static final Map<String, Boolean> BOOLS = new ConcurrentHashMap<>();
     private static final Map<String, Float> FLOATS = new ConcurrentHashMap<>();
-    private static final List<Listener> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
     private static final Map<String, String> LOADED_VALUES = new ConcurrentHashMap<>();
     private static final AtomicLong revision = new AtomicLong();
+    private static volatile long catalogRevision;
     private static long savedRevision;
     private static volatile File storage;
     private static volatile boolean initialized;
@@ -130,24 +131,38 @@ public final class FeatureRegistry {
         }
     }
 
-    public static synchronized void register(Feature feature) {
+    public static void register(Feature feature) {
         if (feature == null || feature.key == null) return;
-        Feature previous = FEATURES.get(feature.key);
-        if (previous != null && previous.type != feature.type)
-            throw new IllegalArgumentException("A registered feature cannot change its value type");
-        FEATURES.put(feature.key, feature);
-        ORDER.addIfAbsent(feature.key);
-        if (feature.type == Type.BOOL && !BOOLS.containsKey(feature.key)) {
-            BOOLS.put(feature.key, feature.defaultBool);
+        boolean renormalized = false;
+        synchronized (FeatureRegistry.class) {
+            Feature previous = FEATURES.get(feature.key);
+            if (previous == feature) return;
+            if (previous != null && previous.type != feature.type)
+                throw new IllegalArgumentException("A registered feature cannot change its value type");
+            FEATURES.put(feature.key, feature);
+            ORDER.addIfAbsent(feature.key);
+            if (feature.type == Type.BOOL) {
+                BOOLS.putIfAbsent(feature.key, feature.defaultBool);
+            } else {
+                Float value = FLOATS.get(feature.key);
+                float normalized = feature.normalize(value == null ? feature.defaultFloat : value);
+                FLOATS.put(feature.key, normalized);
+                renormalized = value != null && value != normalized;
+                if (renormalized) revision.incrementAndGet();
+            }
+            if (previous == null) {
+                String loaded = LOADED_VALUES.get(feature.key);
+                if (loaded != null) applyRaw(feature.key, loaded);
+            }
+            catalogRevision++;
         }
-        if (feature.type == Type.FLOAT && !FLOATS.containsKey(feature.key)) {
-            FLOATS.put(feature.key, feature.normalize(feature.defaultFloat));
-        }
-        String loaded = LOADED_VALUES.get(feature.key);
-        if (previous == null && loaded != null) applyRaw(feature.key, loaded);
+        if (initialized) notifyChanged(feature.key);
+        if (renormalized) commit();
     }
 
-    public static List<Feature> features() {
+    public static long catalogRevision() { return catalogRevision; }
+
+    public static synchronized List<Feature> features() {
         List<Feature> out = new ArrayList<>(ORDER.size());
         for (String key : ORDER) {
             Feature f = FEATURES.get(key);
@@ -191,29 +206,35 @@ public final class FeatureRegistry {
     }
 
     private static void updateFloat(String key, float value, boolean persist) {
-        Feature f = FEATURES.get(key);
-        if (f == null || f.type != Type.FLOAT || !Float.isFinite(value)) return;
-        float clamped = f.normalize(value);
-        Float prev = FLOATS.put(key, clamped);
-        if (prev == null || prev != clamped) {
-            revision.incrementAndGet();
-            notifyChanged(key);
+        boolean changed;
+        synchronized (FeatureRegistry.class) {
+            Feature f = FEATURES.get(key);
+            if (f == null || f.type != Type.FLOAT || !Float.isFinite(value)) return;
+            float clamped = f.normalize(value);
+            Float prev = FLOATS.put(key, clamped);
+            changed = prev == null || prev != clamped;
+            if (changed) revision.incrementAndGet();
         }
+        if (changed) notifyChanged(key);
         if (persist) commit();
     }
 
     public static void resetToDefaults() {
-        for (Feature f : features()) {
-            if (f.type == Type.BOOL) BOOLS.put(f.key, f.defaultBool);
-            else FLOATS.put(f.key, f.normalize(f.defaultFloat));
+        List<Feature> snapshot;
+        synchronized (FeatureRegistry.class) {
+            snapshot = features();
+            for (Feature f : snapshot) {
+                if (f.type == Type.BOOL) BOOLS.put(f.key, f.defaultBool);
+                else FLOATS.put(f.key, f.normalize(f.defaultFloat));
+            }
+            revision.incrementAndGet();
         }
-        revision.incrementAndGet();
         commit();
-        for (Feature f : features()) notifyChanged(f.key);
+        for (Feature f : snapshot) notifyChanged(f.key);
     }
 
     public static void addListener(Listener listener) {
-        if (listener != null && !LISTENERS.contains(listener)) LISTENERS.add(listener);
+        if (listener != null) LISTENERS.addIfAbsent(listener);
     }
 
     public static void removeListener(Listener listener) {

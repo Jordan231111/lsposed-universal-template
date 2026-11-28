@@ -5,9 +5,12 @@ import android.content.pm.ApplicationInfo;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,26 +47,68 @@ public final class EngineDetector {
 
     private EngineDetector() {}
 
-    private static final class Scan {
-        final Set<String> packaged = new HashSet<>();
-        final Set<String> evidence = new HashSet<>();
-        boolean inspectedApk;
-        boolean unreadableApk;
+    /** The engine and matching markers come from the same inspection. */
+    public static final class Detection {
+        public final Engine engine;
+        public final List<String> evidence;
+
+        private Detection(Engine engine, List<String> evidence) {
+            this.engine = engine;
+            this.evidence = java.util.Collections.unmodifiableList(evidence);
+        }
+    }
+
+    /** Reuse for a bounded startup observation. Installed APK paths are immutable across updates. */
+    public static final class Session {
+        private final Map<String, Set<String>> archives = new HashMap<>();
+
+        public synchronized Detection inspect(Context context) {
+            Set<String> packaged = new HashSet<>(evidenceFromNativeLibraryDir(context));
+            ApplicationInfo info = context == null ? null : context.getApplicationInfo();
+            Set<String> paths = new LinkedHashSet<>();
+            if (info != null) {
+                if (info.sourceDir != null) paths.add(info.sourceDir);
+                if (info.splitSourceDirs != null) java.util.Collections.addAll(paths, info.splitSourceDirs);
+            }
+            paths.remove(null);
+            archives.keySet().retainAll(paths);
+            boolean complete = !paths.isEmpty();
+            for (String path : paths) {
+                Set<String> names = archives.get(path);
+                if (names == null) {
+                    try {
+                        names = readArchive(path);
+                        archives.put(path, names);
+                    } catch (IOException | SecurityException unavailable) {
+                        complete = false; // Retry inaccessible or newly installed splits on the next sample.
+                        continue;
+                    }
+                }
+                packaged.addAll(names);
+            }
+            Set<String> matches = new HashSet<>(packaged);
+            addMappedMarkers(matches);
+            List<String> ordered = new ArrayList<>();
+            Engine detected = null;
+            for (Map.Entry<String, Engine> marker : LIBRARIES.entrySet()) {
+                if (!matches.contains(marker.getKey())) continue;
+                ordered.add(marker.getKey());
+                if (detected == null) detected = marker.getValue();
+            }
+            if (detected == null) {
+                if (!packaged.isEmpty()) detected = Engine.NATIVE;
+                else detected = complete ? Engine.JAVA : Engine.UNKNOWN;
+            }
+            return new Detection(detected, ordered);
+        }
     }
 
     public static Engine detect(Context context) {
-        Scan scan = scan(context);
-        for (Map.Entry<String, Engine> marker : LIBRARIES.entrySet())
-            if (scan.evidence.contains(marker.getKey())) return marker.getValue();
-        if (!scan.packaged.isEmpty()) return Engine.NATIVE;
-        return scan.inspectedApk && !scan.unreadableApk ? Engine.JAVA : Engine.UNKNOWN;
+        return new Session().inspect(context).engine;
     }
 
     public static List<String> evidence(Context context) {
-        Scan scan = scan(context);
-        List<String> ordered = new ArrayList<>();
-        for (String name : LIBRARIES.keySet()) if (scan.evidence.contains(name)) ordered.add(name);
-        return ordered;
+        return new ArrayList<>(new Session().inspect(context).evidence);
     }
 
     public static List<String> evidenceFromNativeLibraryDir(Context context) {
@@ -75,35 +120,31 @@ public final class EngineDetector {
         return result;
     }
 
-    private static Scan scan(Context context) {
-        Scan out = new Scan();
-        out.packaged.addAll(evidenceFromNativeLibraryDir(context));
-        ApplicationInfo info = context == null ? null : context.getApplicationInfo();
-        List<String> paths = new ArrayList<>();
-        if (info != null) {
-            if (info.sourceDir != null) paths.add(info.sourceDir);
-            if (info.splitSourceDirs != null) java.util.Collections.addAll(paths, info.splitSourceDirs);
+    private static Set<String> readArchive(String path) throws IOException {
+        Set<String> names = new HashSet<>();
+        try (ZipFile apk = new ZipFile(path)) {
+            var entries = apk.entries();
+            while (entries.hasMoreElements()) {
+                String name = entries.nextElement().getName();
+                if (!name.startsWith("lib/") || !name.endsWith(".so")) continue;
+                int slash = name.indexOf('/', 4);
+                if (slash > 4 && slash == name.lastIndexOf('/')) names.add(name.substring(slash + 1));
+            }
         }
-        for (String path : paths) {
-            if (path == null) continue;
-            try (ZipFile apk = new ZipFile(path)) {
-                out.inspectedApk = true;
-                var entries = apk.entries();
-                while (entries.hasMoreElements()) {
-                    String name = entries.nextElement().getName();
-                    if (name.startsWith("lib/") && name.endsWith(".so"))
-                        out.packaged.add(name.substring(name.lastIndexOf('/') + 1));
-                }
-            } catch (Exception ignored) { out.unreadableApk = true; }
-        }
-        out.evidence.addAll(out.packaged);
+        return names;
+    }
+
+    private static void addMappedMarkers(Set<String> matches) {
         try (BufferedReader maps = new BufferedReader(new FileReader("/proc/self/maps"))) {
             String line;
             while ((line = maps.readLine()) != null) {
-                if (line.endsWith(" (deleted)")) line = line.substring(0, line.length() - 10);
-                for (String name : LIBRARIES.keySet()) if (line.endsWith("/" + name)) out.evidence.add(name);
+                int end = line.length() - (line.endsWith(" (deleted)") ? 10 : 0);
+                if (!line.regionMatches(end - 3, ".so", 0, 3)) continue;
+                int slash = line.lastIndexOf('/', end - 1);
+                if (slash < 0) continue;
+                String name = line.substring(slash + 1, end);
+                if (LIBRARIES.containsKey(name)) matches.add(name);
             }
-        } catch (Exception ignored) { /* Packaged evidence still works when maps is unavailable. */ }
-        return out;
+        } catch (IOException | SecurityException unavailable) { /* Packaged evidence remains usable. */ }
     }
 }

@@ -24,7 +24,10 @@ void LibraryObserver::loaded_callback(dl_phdr_info* info, std::size_t, void* dat
 void LibraryObserver::retired_callback(dl_phdr_info* info, std::size_t, void* data) {
     auto& self = *static_cast<LibraryObserver*>(data);
     if (!info || !self.matches(info->dlpi_name)) return;
-    self.retired_.store(true, std::memory_order_release);
+    {
+        std::lock_guard lock(self.mutex_);
+        self.retired_.store(true, std::memory_order_release);
+    }
     try { if (self.on_retired_) self.on_retired_(); }
     catch (...) { self.callback_failed_.store(true, std::memory_order_release); }
     self.changed_.notify_one();
@@ -63,9 +66,11 @@ void LibraryObserver::run() {
             if (stopping_ || retired()) return;
             notified_ = false;
         }
-        auto image = native_utils::find_module_info(library_.c_str());
-        if (!image.valid && !image.ambiguous) continue;
-        try { if (!retired()) loaded_(image); }
+        try {
+            auto image = native_utils::find_module_info(library_.c_str());
+            if (!image.valid && !image.ambiguous) continue;
+            if (!retired()) loaded_(image);
+        }
         catch (...) {
             callback_failed_.store(true, std::memory_order_release);
             retired_.store(true, std::memory_order_release);
