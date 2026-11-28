@@ -1,7 +1,7 @@
 """Compile the actual portable scanner functions with ASan, without an Android runtime.
 
 Source extraction keeps the JNI/linker implementation out of the host build. The scanner function
-bodies are compiled verbatim, including when TEMPLATE_TEST_ROOT points to the before snapshot.
+bodies are compiled verbatim from the selected template checkout.
 """
 import os
 from pathlib import Path

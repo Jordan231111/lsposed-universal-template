@@ -48,7 +48,7 @@ if (!testSigning && !values.values().any { it }) {
             throw new GradleException('Unsupported Android signing profile')
         }
         def passwordFile = file(profile.passwordFile)
-        def password = providers.fileContents(layout.file(provider { passwordFile })).asText.get().trim()
+        def password = providers.fileContents(layout.file(provider { passwordFile })).asText.get().replaceFirst(/\r?\n\z|\r\z/, '')
         values = [TEMPLATE_KS_PATH: profile.keystore, TEMPLATE_KS_PASS: password,
                   TEMPLATE_KEY_ALIAS: profile.alias, TEMPLATE_KEY_PASS: password,
                   TEMPLATE_CERT_SHA256: profile.certificateSha256]
@@ -57,7 +57,11 @@ if (!testSigning && !values.values().any { it }) {
 if (!testSigning) {
     def missing = values.findAll { key, value -> !value }.keySet()
     if (missing) throw new GradleException("Configure the shared Android signing profile or all signing variables: ${missing}")
-
+    def projectPin = providers.fileContents(layout.projectDirectory.file('gradle/signing-certificate.sha256')).asText.get().trim()
+    if (!(projectPin ==~ /[0-9a-f]{64}/) ||
+            values.TEMPLATE_CERT_SHA256.toLowerCase(Locale.ROOT).replace(':', '') != projectPin) {
+        throw new GradleException('Signing identity differs from gradle/signing-certificate.sha256')
+    }
 }
 ext.sharedAndroidSigning = values.findAll { key, value -> value != null }.asImmutable()
 

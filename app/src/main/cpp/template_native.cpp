@@ -55,8 +55,9 @@ jboolean settings(JNIEnv* env, jclass, jboolean enabled, jobjectArray keys, jdou
         const auto count = env->GetArrayLength(keys);
         if (count != env->GetArrayLength(values))
             throw std::invalid_argument("Invalid settings array length");
+        if (module_features::runtime().empty()) return JNI_TRUE;
         std::vector<jdouble> numbers(count);
-        env->GetDoubleArrayRegion(values, 0, count, numbers.data());
+        if (count) env->GetDoubleArrayRegion(values, 0, count, numbers.data());
         if (env->ExceptionCheck()) throw std::bad_alloc();
         features::Settings next;
         next.enabled = enabled == JNI_TRUE;

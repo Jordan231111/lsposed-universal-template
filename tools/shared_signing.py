@@ -8,17 +8,27 @@ import sys
 
 NAMES = ("TEMPLATE_KS_PATH", "TEMPLATE_KS_PASS", "TEMPLATE_KEY_ALIAS",
          "TEMPLATE_KEY_PASS", "TEMPLATE_CERT_SHA256")
+PIN_FILE = Path(__file__).resolve().parents[1] / "gradle/signing-certificate.sha256"
+
+
+def verify_project_pin(value):
+    pin = value.replace(":", "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", pin):
+        raise ValueError("Invalid shared certificate digest")
+    if PIN_FILE.read_text(encoding="ascii").strip() != pin:
+        raise ValueError("Signing identity differs from gradle/signing-certificate.sha256")
+    return pin
 
 
 def signing_environment(environment=None, *, required=True):
     env = dict(os.environ if environment is None else environment)
     if not any(env.get(name) for name in NAMES):
-        path = Path(env.get("ANDROID_SIGNING_PROFILE", str(Path.home() / ".android/signing/jordan-modules.json")))
+        path = Path(env.get("ANDROID_SIGNING_PROFILE") or Path.home() / ".android/signing/jordan-modules.json")
         if path.is_file():
             profile = json.loads(path.read_text())
             if profile.get("schema") != 1 or profile.get("storeType") != "PKCS12":
                 raise ValueError("Unsupported Android signing profile")
-            password = Path(profile["passwordFile"]).read_text().strip()
+            password = Path(profile["passwordFile"]).read_text().removesuffix("\n")
             env.update(TEMPLATE_KS_PATH=profile["keystore"], TEMPLATE_KS_PASS=password,
                        TEMPLATE_KEY_ALIAS=profile["alias"], TEMPLATE_KEY_PASS=password,
                        TEMPLATE_CERT_SHA256=profile["certificateSha256"])
@@ -28,10 +38,7 @@ def signing_environment(environment=None, *, required=True):
         key = Path(env["TEMPLATE_KS_PATH"])
         if not key.is_absolute() or not key.is_file():
             raise ValueError("The shared keystore must be an existing absolute path")
-        pin = env["TEMPLATE_CERT_SHA256"].replace(":", "").lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", pin):
-            raise ValueError("Invalid shared certificate digest")
-        env["TEMPLATE_CERT_SHA256"] = pin
+        env["TEMPLATE_CERT_SHA256"] = verify_project_pin(env["TEMPLATE_CERT_SHA256"])
     return env
 
 

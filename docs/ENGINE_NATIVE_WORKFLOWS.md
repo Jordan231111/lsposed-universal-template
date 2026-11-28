@@ -77,7 +77,6 @@ precision options and object lifetime must match. A C++ mangled name does not es
 
 See [GDExtension](https://docs.godotengine.org/en/stable/engine_details/engine_api/gdextension/what_is_gdextension.html)
 and the [versioned C example](https://docs.godotengine.org/en/4.6/tutorials/scripting/gdextension/gdextension_c_example.html).
-The old guessed JNI step-hook and approximate Variant wrappers were removed.
 
 ## Unreal, Flutter and JavaScript runtimes
 
@@ -94,11 +93,6 @@ These engines deliberately have no speculative drop-in adapters in the template.
 adapter only when its ABI and lifecycle can be verified on representative targets.
 
 ## Evidence and tools
-
-The reference-module review covered standard IL2CPP, protected/custom API tables, native C++ and
-Cocos/Lua implementations. Reusable lessons included exact signatures, independent calibration,
-separate mapped ranges, complete installation groups, and notification-driven startup. No game
-features or target-specific protection code were imported.
 
 Host ELF tools accept ELF virtual addresses, not file offsets. `deep.py va` converts offsets;
 `find_str_xref.py` and `fstart.py` report analysis candidates only. They do not establish a safe

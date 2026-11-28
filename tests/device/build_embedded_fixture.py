@@ -4,9 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-import platform
 from pathlib import Path
-import re
 import secrets
 import shutil
 import subprocess
@@ -14,6 +12,7 @@ import sys
 import tempfile
 import uuid
 import zipfile
+from android_toolchain import Toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -40,20 +39,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New directory for this isolated QA build")
     parser.add_argument("--test-signing", action="store_true", help="Use a disposable key for this fixture build")
+    parser.add_argument("--java-only", action="store_true", help="Build the Java-only module and host")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="template-fixture-key-") as directory:
         signing = fixture_signing(Path(directory)) if args.test_signing else signing_environment()
-        build(args.output.resolve(), signing)
+        build(args.output.resolve(), signing, args.java_only, args.test_signing)
 
 
-def build(work, signing):
+def build(work, signing, java_only=False, test_signing=False):
     work.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:12]
     package = "org.template.audit.run" + run_id
     host, module = package + ".host", package + ".module"
-    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
-    android_jar = sdk / "platforms/android-37.0/android.jar"
-    tools = sdk / "build-tools/37.0.0"
+    toolchain = Toolchain(ROOT)
+    android_jar = toolchain.platform_jar()
+    tools = toolchain.build_tools()
+    minimum = str(toolchain.sdk_level("minSdk"))
+    target = toolchain.sdk_level("targetSdk")
+    signing = {**signing, "PATH": str(tools) + os.pathsep + signing["PATH"],
+               "LSPATCH_CACHE_DIR": signing.get("LSPATCH_CACHE_DIR") or str(ROOT / "artifacts/lspatch")}
     log = work / "build.log"
 
     def run(*parts, cwd=None):
@@ -63,14 +67,15 @@ def build(work, signing):
     fixture = work / "host"
     fixture.mkdir()
     source = fixture / "MainActivity.java"
+    compute = ("private static int computeValue(int input) { return input * 2; }" if java_only else
+               'static { System.loadLibrary("fixture_host"); }\n  private static native int computeValue(int input);')
     source.write_text('''package org.template.audit.host;
 import android.app.Activity;
 import android.os.Bundle;
 import android.widget.*;
 import android.content.pm.ActivityInfo;
 public final class MainActivity extends Activity {
-  static { System.loadLibrary("fixture_host"); }
-  private static native int computeValue(int input);
+  ''' + compute + '''
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
     if (getActionBar() != null) getActionBar().hide();
@@ -109,20 +114,18 @@ public final class MainActivity extends Activity {
     classes, dex = fixture / "classes", fixture / "dex"
     classes.mkdir(); dex.mkdir()
     run("javac", "-source", "17", "-target", "17", "-classpath", android_jar, "-d", classes, source)
-    run(tools / "d8", "--min-api", "28", "--lib", android_jar, "--output", dex, *classes.rglob("*.class"))
-    ndk = re.search(r'ndkVersion\s*=\s*"([^"]+)"', (ROOT / "app/build.gradle.kts").read_text())[1]
-    host_tools = "darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64"
-    compiler = sdk / "ndk" / ndk / "toolchains/llvm/prebuilt" / host_tools / "bin/aarch64-linux-android28-clang++"
+    run(tools / "d8", "--min-api", minimum, "--lib", android_jar, "--output", dex, *classes.rglob("*.class"))
     native_host = fixture / "libfixture_host.so"
-    run(compiler, "-shared", "-fPIC", "-static-libstdc++", "-O0", "-Wl,-z,max-page-size=16384",
-        ROOT / "tests/device/feature_host.cpp", "-o", native_host)
+    if not java_only:
+        run(toolchain.compiler("arm64-v8a"), "-shared", "-fPIC", "-static-libstdc++", "-O0",
+            "-Wl,-z,max-page-size=16384", ROOT / "tests/device/feature_host.cpp", "-o", native_host)
     apks = []
     for split in ("", "config.qa"):
         name = "split_config.qa" if split else "base"
         manifest = fixture / (name + ".xml")
         manifest.write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
  package="{host}" android:versionCode="1" android:versionName="1.0" {('split="' + split + '"') if split else ''}>
- <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="37"/>
+ <uses-sdk android:minSdkVersion="{minimum}" android:targetSdkVersion="{target}"/>
  <application android:label="Template QA Host" android:debuggable="true" android:hasCode="{'false' if split else 'true'}">
  {'' if split else '<activity android:name="org.template.audit.host.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'}
  </application></manifest>''')
@@ -131,7 +134,8 @@ public final class MainActivity extends Activity {
         if not split:
             with zipfile.ZipFile(unsigned, "a") as archive:
                 archive.write(dex / "classes.dex", "classes.dex")
-                archive.write(native_host, "lib/arm64-v8a/libfixture_host.so")
+                if not java_only:
+                    archive.write(native_host, "lib/arm64-v8a/libfixture_host.so")
         run(tools / "zipalign", "-P", "16", "4", unsigned, aligned)
         run(tools / "apksigner", "sign", "--ks", signing["TEMPLATE_KS_PATH"], "--ks-pass", "env:TEMPLATE_KS_PASS",
             "--ks-key-alias", signing["TEMPLATE_KEY_ALIAS"], "--key-pass", "env:TEMPLATE_KEY_PASS", "--out", signed, aligned)
@@ -144,6 +148,8 @@ public final class MainActivity extends Activity {
             skipped.add(work.name)
         return skipped
     shutil.copytree(ROOT, copy, ignore=ignore)
+    if test_signing:
+        (copy / "gradle/signing-certificate.sha256").write_text(signing["TEMPLATE_CERT_SHA256"] + "\n")
     run(sys.executable, copy / "tools/configure-template.py", "--package", module, "--name", "Template QA",
         "--target", host, "--author", "Fixture", "--native-lib", "qa_runtime")
     extension = copy / "app/src/main/java" / module.replace(".", "/") / "ModuleFeatures.java"
@@ -155,13 +161,15 @@ public final class MainActivity extends Activity {
             if (FeatureRegistry.KEY_ENABLED.equals(key) && !FeatureRegistry.getBool(key))
                 FeatureRegistry.register(FeatureRegistry.Feature.bool("qa_late", "Late QA toggle", true));
         });'''))
-    shutil.copyfile(ROOT / "tests/device/feature_adapter.cpp", copy / "app/src/main/cpp/module_features.cpp")
-    run(copy / "gradlew", ":app:assembleRelease", cwd=copy)
+    if not java_only:
+        shutil.copyfile(ROOT / "tests/device/feature_adapter.cpp", copy / "app/src/main/cpp/module_features.cpp")
+    run(copy / "gradlew", f"-Ptemplate.javaOnly={str(java_only).lower()}", ":app:assembleRelease", cwd=copy)
     release = copy / "app/build/outputs/apk/release/app-release.apk"
-    run(sys.executable, ROOT / "tools/package-lspatch.py", "--module", release,
+    run(sys.executable, copy / "tools/package-lspatch.py", "--module", release,
         "--output", work / "fixture.apks", "--receipt", work / "bundle.json", *apks)
     receipt = {"host_package": host, "module_package": module, "activity": "org.template.audit.host.MainActivity",
-               "bundle": str(work / "fixture.apks"), "module": str(release), "originals": list(map(str, apks))}
+               "java_only": java_only, "bundle": str(work / "fixture.apks"), "module": str(release),
+               "originals": list(map(str, apks))}
     (work / "fixture.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))
 

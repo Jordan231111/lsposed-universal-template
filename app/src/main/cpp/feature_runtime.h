@@ -79,10 +79,14 @@ public:
     std::string status() const;
 private:
     friend class Runtime;
-    struct State { Result result{Phase::disabled, {}}; bool requested{}, engaged{}, dirty{}; };
+    struct State {
+        Result result{Phase::disabled, {}};
+        bool requested{}, engaged{}, dirty{}, cleanup_failed_this_pass{};
+    };
     std::vector<Feature> features_;
     std::vector<State> states_;
     std::vector<std::vector<Gate::Requirement>> required_;
+    std::vector<std::vector<std::size_t>> dependents_;
     std::vector<std::size_t> order_;
     std::shared_ptr<Gate::Publication> publication_;
     void reconcile(const Settings& settings, std::uint64_t generation);
@@ -103,6 +107,7 @@ public:
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
     Gate gate(const std::string& id) const { return plan_.gate(id); }
+    bool empty() const { return plan_.empty(); }
     void start();
     void update(Settings settings);
     void refresh();

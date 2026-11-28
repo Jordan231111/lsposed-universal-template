@@ -86,6 +86,17 @@ int main(int argc, char** argv) {
         check(installed == 1, "Failed cleanup permitted another installation");
         cleanup_fails = false; plan.reconcile({false, {}});
         check(installed == 0, "Cleanup could not be retried");
+    } else if (name == "cleanup_retry") {
+        auto item = feature("item");
+        int removals = 0, applies = 0;
+        item.apply = [&](const Settings&) { ++applies; return Result::fail("Partial setup"); };
+        item.remove = [&] { return ++removals < 3 ? Result::fail("Still busy") : Result::ready(); };
+        Plan plan({item});
+        plan.reconcile({true, {}});
+        plan.reconcile({true, {}});
+        check(removals == 2 && applies == 1, "Cleanup failure retried or reapplied in the same update");
+        plan.reconcile({false, {}});
+        check(removals == 3 && !plan.gate("item").active(), "Next update did not retry cleanup");
     } else if (name == "retain_prerequisite") {
         bool fail_cleanup = true;
         bool guard_live = false;
@@ -99,6 +110,24 @@ int main(int argc, char** argv) {
         check(guard_live && !plan.gate("guard").active(), "Live dependent lost its prerequisite resource");
         fail_cleanup = false; plan.reconcile({false, {}});
         check(!guard_live, "Prerequisite was retained after successful cleanup");
+    } else if (name == "shared_prerequisite") {
+        bool busy = true;
+        std::vector<std::string> cleanup;
+        auto base = feature("base");
+        auto left = feature("left", {"base"});
+        auto right = feature("right", {"base"});
+        auto leaf = feature("leaf", {"left", "right"});
+        for (auto* group : {&base, &left, &right}) {
+            group->remove = [&, id = group->id] { cleanup.push_back(id); return Result::ready(); };
+        }
+        leaf.remove = [&] { return busy ? Result::wait("Busy") : Result::ready(); };
+        Plan plan({leaf, right, base, left});
+        plan.reconcile({true, {}});
+        plan.reconcile({false, {}});
+        check(cleanup.empty(), "A busy leaf lost transitive or shared prerequisites");
+        busy = false;
+        plan.stop();
+        check(cleanup.size() == 3 && cleanup.back() == "base", "Shared prerequisite released out of order");
     } else if (name == "retirement") {
         int cleanups = 0;
         auto item = feature("item");

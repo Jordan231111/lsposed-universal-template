@@ -37,9 +37,9 @@ An update invalidates the previous settings publication immediately. A supersede
 cannot reactivate it. Gates open after the complete current batch finishes. Status reports each
 group's requested state, result and detail.
 
-The native startup switch controls loading independently of the gameplay master. A group with
-`follows_master=false` can retain its own privacy policy while gameplay is disabled. Give it
-an explicit toggle. Gameplay can declare required coverage groups as dependencies.
+The native startup switch controls loading independently of the master switch. A group with
+`follows_master=false` follows its own toggle independently of the master, for example a
+diagnostics panel. Declare the group's dependencies explicitly.
 
 ## Readiness and ownership
 
@@ -71,69 +71,32 @@ inserts this adapter into a freshly configured module and tests release JNI and 
 Replace the owned fixture contract with a validated target resolver and proxy prototype.
 [Build and run the fixture](../tests/README.md)
 
-## Reference modules
+## Choosing an adapter
 
-| Reference | Actual integration | Reusable requirement |
-| --- | --- | --- |
-| Another Eden | Cocos/native C++ with Lua and GL-thread jobs | Ownership, Lua lifetime, cancellation, save acknowledgements and prevention of replay |
-| Candy Crush | Custom native engine with RTTI/call-flow/unwind resolution | Semantic uniqueness, prerequisite coverage, overlap checks and instruction rollback |
-| ReLevel | Exported IL2CPP metadata and complete method/field contracts | Typed values, retained method context and grouped installation |
-| Neural Cloud migration | IL2CPP plus hot-update interpreter frames | Late assemblies, exact method filtering and reviewed interpreter ABI adapters |
+| Host contract | What the adapter owns |
+| --- | --- |
+| Java or Kotlin | The package classloader, overload signature, lifecycle callback and its thread |
+| Native C or C++ | The image lifetime, calling convention, cancellation and any resources acquired during partial setup |
+| IL2CPP | Assembly, class, exact signature and dispatch. Optional enum access also requires the enum metadata exports |
+| Mono | The managed domain, thread attachment, GC roots and invalidation on reload |
+| Lua or LuaJIT | The matching runtime ABI, stack balance, protected calls and reference lifetime |
+| Scene engine or hot-update interpreter | The owning thread, scene or interpreter generation and callback ABI |
 
-The local production sources were reviewed at the linked commits. Neural Cloud's newer migration
-branch was compared with its older main branch. Another Eden's maintained local module is the
-`ae-pcd-stamp-tracer` checkout.
-[Another Eden](https://github.com/Jordan231111/ae-pcd-stamp-tracer/tree/ee10bee94def0571d465301453c10e98f02dca7d),
-[Candy Crush](https://github.com/Jordan231111/candymodule/tree/753dd5986a32cc23bb8d11c1a631c7c2f98a2381),
-[ReLevel](https://github.com/Jordan231111/ReLevel/tree/bb1e48d2c3cdea68b233349c2631f5c95cf18fd6),
-[Neural Cloud](https://github.com/Jordan231111/neuralcloudmodule/tree/4f055b41aaa5612a0710a2734fc9167d851ffb21)
+Use separate groups for independent capabilities. Declare a dependency when one group's
+correctness depends on another group's active resources. A failed cleanup keeps the relevant
+gates closed and preserves prerequisites until the next update can retry. Check the reported
+status and exercise the host-visible outcome for each configuration.
 
-## Target-specific capabilities
+A gate controls cooperating callbacks. Direct changes to native code also require ownership,
+coordination with executing threads, overlap checks, permission restoration and rollback.
+An address, a loaded library or a successful installation alone cannot establish ABI compatibility.
 
-- Native instruction edits need expected-current-byte and overlap checks, permission restoration,
-  instruction-cache maintenance and rollback. Gates govern cooperating proxies. Candy-style direct
-  instruction patches still require their own concurrency protocol.
-- IL2CPP selection includes assembly, class, full signature and dispatch semantics. Shared generic
-  code, value-type native ABI and interpreter frames require explicit adapters. `read_enum<T>`
-  checks the underlying integral type through optional enum exports. Primitive/reference access
-  remains usable when those exports are absent.
-- Mono adapters own domain attachment, roots and reload invalidation. Lua adapters select the
-  exact Lua/LuaJIT ABI, preserve the stack, use protected calls and invalidate references on close.
-  Cocos/custom engines own scene references and callback captures.
-- Commands need request IDs, owner-thread scheduling, bounded work, cancellation and completion
-  records. Settings reconciliation can repeat. Inventory changes, purchases, saves and grants
-  therefore belong in a separate command workflow with explicit prevention of replay.
-- Async work needs engine/account/scene generations. A failed response after mutation requires
-  reconciliation with actual host state. Activity recreation cannot imply command replay.
-- Required protection coverage enumerates native, Java, interpreter and transport paths.
-  Report resolution, installation and exercised behavior separately. Preserve authentication,
-  save and protocol contracts required by the controlled environment.
-- Classloaders, process scope, ABI, split APKs and late-loaded code are explicit inputs.
-  Multiple writers need coordinated persistence or separate files. The baseline controls cover
-  booleans and bounded floats. Exact 64-bit quantities, lists and actions need typed controls.
+Groups receive repeatable settings snapshots. One-shot actions require separate request identities,
+bounded work, owner-thread dispatch and completion handling. After a timeout, reconcile the actual
+host state before retrying a mutation. Tie asynchronous results to the account, scene or runtime
+that issued them. Preserve the host's authentication, save and callback contracts.
 
-Exact semantic resolvers, Mono/Lua adapters, interpreter frame adapters, transactional command
-queues and target-specific protection implementations remain consuming-module work. Existing
-raw memory and metadata interfaces remain available alongside the lifecycle APIs.
-
-Complete enforcement isolation also involves backend configuration and test-account policy.
-Injected code shares the host process's visibility and privileges. Local reporting controls
-cannot establish secrecy from the host or coverage of server-side decisions.
-
-## Protection coverage in the references
-
-Candy's adapter resolves distinct core and event validation/reporting paths and treats required
-coverage as a prerequisite for gameplay. ReLevel combines signature-checked security/report hooks
-with a scoped native/Java resolver policy. Another Eden uses specific SDK reporting fields and a
-validated native traced-process path. Its opaque Pangle JNI reporting path remains unresolved.
-Neural Cloud's newer adapter covers identified analytics/crash/event facades, early consent and
-selected diagnostic transport batches. Its source preserves callback and batch-completion
-contracts. These implementations cover different mechanisms and require different evidence.
-
-Represent each required mechanism as a named group. Its apply callback should reject a partial
-required binding set, retain successful handles for cleanup, and report the missing contract.
-The gameplay group's dependencies can span several such groups. Record observed calls and
-test the meaningful protocol outcomes in the controlled environment. Installation counts alone
-cannot establish that every reporting route, integrity monitor or interpreter path was exercised.
-Existing sockets, alternate resolvers, native SDK entry points and newly loaded code need their
-own coverage decisions. Backend-side enforcement requires the developer-controlled test policy.
+Choose controls that preserve the value's type and precision. Persistent booleans, bounded floats
+and whole-number steps are available directly. Exact 64-bit quantities, collections and commands
+need an appropriate typed interface in the consuming app. Backend-enforced behavior requires the
+corresponding service-side integration.

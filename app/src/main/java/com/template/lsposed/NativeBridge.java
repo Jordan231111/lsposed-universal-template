@@ -19,6 +19,7 @@ public final class NativeBridge {
     private static boolean shadowHookInitTried;
     private static int shadowHookErrno = Integer.MIN_VALUE;
     private static final Object SETTINGS_LOCK = new Object();
+    private static volatile long publishedRevision = -1;
 
     private NativeBridge() {}
 
@@ -30,6 +31,7 @@ public final class NativeBridge {
     }
 
     public static synchronized int initShadowHook() {
+        if (!BuildConfig.HAS_NATIVE_RUNTIME) return -10;
         if (shadowHookInitTried) return shadowHookErrno;
         shadowHookInitTried = true;
         try {
@@ -56,6 +58,7 @@ public final class NativeBridge {
     }
 
     public static synchronized boolean loadTemplateNative() {
+        if (!BuildConfig.HAS_NATIVE_RUNTIME) return false;
         if (libraryLoadTried) return libraryLoaded;
         if (!isArmProcess() || initShadowHook() != 0) return false;
         libraryLoadTried = true;
@@ -109,6 +112,7 @@ public final class NativeBridge {
 
     public static synchronized String getNativeRecords() {
         try {
+            if (!BuildConfig.HAS_NATIVE_RUNTIME) return "Java-only module";
             if (!libraryLoaded) return "Native helpers have not started";
             String records = nativeGetShadowHookRecords();
             return records == null || records.isEmpty() ? "No ShadowHook records yet" : records;
@@ -118,18 +122,31 @@ public final class NativeBridge {
     }
 
     public static boolean updateSettings() {
+        return publishSettings(true);
+    }
+
+    static void updateSettingsIfChanged() {
+        publishSettings(false);
+    }
+
+    private static boolean publishSettings(boolean force) {
         if (!libraryLoaded) return false;
-        synchronized (SETTINGS_LOCK) {
-            try {
-                FeatureRegistry.NativeSnapshot snapshot = FeatureRegistry.nativeSnapshot();
+        try {
+            FeatureRegistry.NativeSnapshot snapshot = force ? FeatureRegistry.nativeSnapshot()
+                    : FeatureRegistry.nativeSnapshotSince(publishedRevision);
+            if (snapshot == null) return true;
+            synchronized (SETTINGS_LOCK) {
+                // Another caller may have published a newer snapshot while this one was waiting.
+                if (snapshot.revision < publishedRevision || (!force && snapshot.revision == publishedRevision)) return true;
                 if (!nativeUpdateSettings(snapshot.enabled, snapshot.keys, snapshot.values))
                     throw new IllegalStateException("Native settings rejected");
+                publishedRevision = snapshot.revision;
                 return true;
-            } catch (Throwable failure) {
-                FeatureState.setLastMessage("Native settings failed: " + failure.getClass().getSimpleName());
-                if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Native settings failed", failure);
-                return false;
             }
+        } catch (Throwable failure) {
+            FeatureState.setLastMessage("Native settings failed: " + failure.getClass().getSimpleName());
+            if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Native settings failed", failure);
+            return false;
         }
     }
 

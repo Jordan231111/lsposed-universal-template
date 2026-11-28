@@ -6,9 +6,7 @@ modify features, or invoke game methods. Its temporary library is removed after 
 """
 import argparse
 import json
-import os
 from pathlib import Path
-import platform
 import re
 import shlex
 import subprocess
@@ -17,6 +15,7 @@ import uuid
 import zipfile
 
 import frida
+from android_toolchain import Toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -39,28 +38,29 @@ def main():
     pids = adb("shell", "pidof", args.package).split()
     if len(pids) != 1:
         raise ValueError("Start one main test process before attaching")
-    device = frida.get_device(args.device, timeout=10)
-    session = device.attach(int(pids[0]))
-    describe = session.create_script("rpc.exports.describe=()=>({arch:Process.arch,pid:Process.id});")
-    describe.load()
-    target = describe.exports_sync.describe()
-    describe.unload()
-    compiler_name = {"arm64": "aarch64-linux-android28-clang++", "arm": "armv7a-linux-androideabi28-clang++"}.get(target["arch"])
-    if compiler_name is None:
-        session.detach()
-        raise ValueError("Native validation supports ARM/ARM64")
-    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
-    ndk = re.search(r'ndkVersion\s*=\s*"([^"]+)"', (ROOT / "app/build.gradle.kts").read_text())[1]
-    host = "darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64"
-    compiler = sdk / "ndk" / ndk / "toolchains/llvm/prebuilt" / host / "bin" / compiler_name
+    toolchain = Toolchain(ROOT)
+    aar = toolchain.shadowhook_aar()
+    bridge = args.bridge.read_text()
     tag = pids[0] + "_" + uuid.uuid4().hex[:12]
     destination = f"/data/user/0/{args.package}/code_cache/libtemplate_audit_{tag}.so"
     transfer = f"/data/local/tmp/libtemplate_audit_{tag}.so"
     script = None
+    staged = False
+    device = frida.get_device(args.device, timeout=10)
+    session = device.attach(int(pids[0]))
     try:
+        describe = session.create_script("rpc.exports.describe=()=>({arch:Process.arch,pid:Process.id});")
+        describe.load()
+        try:
+            target = describe.exports_sync.describe()
+        finally:
+            describe.unload()
+        abi = {"arm64": "arm64-v8a", "arm": "armeabi-v7a"}.get(target["arch"])
+        if abi is None:
+            raise ValueError("Native validation supports ARM/ARM64")
+        compiler = toolchain.compiler(abi)
         with tempfile.TemporaryDirectory(prefix="template-il2cpp-") as folder:
             library = Path(folder) / "libaudit.so"
-            aar = next((Path.home() / ".gradle/caches/modules-2/files-2.1/com.bytedance.android/shadowhook/2.0.1").rglob("*.aar"))
             with zipfile.ZipFile(aar) as archive:
                 header = archive.read("prefab/modules/shadowhook/include/shadowhook.h")
                 (Path(folder) / "shadowhook.h").write_bytes(header)
@@ -71,6 +71,7 @@ def main():
                             str(ROOT / "app/src/main/cpp/il2cpp_runtime.cpp"),
                             str(ROOT / "app/src/main/cpp/native_utils.cpp"), "-llog", "-ldl", "-o", str(library)],
                            check=True, capture_output=True)
+            staged = True
             adb("push", str(library), transfer)
             uid = adb("shell", "su", "-c", shlex.quote(f"stat -c %u /data/user/0/{args.package}"))
             if not uid.isdigit():
@@ -80,7 +81,7 @@ def main():
                 f"restorecon {shlex.quote(destination)}"))
             adb("shell", "su", "-c", shlex.quote(command))
             names = re.findall(r"X\([^,]+,\s*(\w+),", (ROOT / "app/src/main/cpp/il2cpp_runtime.h").read_text())
-            source = args.bridge.read_text() + "\nconst auditApiNames=" + json.dumps(["il2cpp_" + n for n in names]) + ";\n" + r'''
+            source = bridge + "\nconst auditApiNames=" + json.dumps(["il2cpp_" + n for n in names]) + ";\n" + r'''
 rpc.exports.audit = (path, library, initialized) => Il2Cpp.perform(() => {
   send({stage:'attached-worker'});
   const engine = Process.getModuleByName(library);
@@ -128,7 +129,8 @@ rpc.exports.audit = (path, library, initialized) => Il2Cpp.perform(() => {
             try:
                 session.detach()
             finally:
-                adb("shell", "su", "-c", shlex.quote(f"rm -f {shlex.quote(destination)} {shlex.quote(transfer)}"))
+                if staged:
+                    adb("shell", "su", "-c", shlex.quote(f"rm -f {shlex.quote(destination)} {shlex.quote(transfer)}"))
 
 
 if __name__ == "__main__":

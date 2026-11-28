@@ -24,7 +24,7 @@ case "$variant" in
     debug) sha256=5f2afaecc0fe36296bdd607acce2521a1dadd1c7c8ab6e3d163cbc77d8121153 ;;
 esac
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-output_dir=${1:-"$repo_dir/artifacts/lspatch"}
+output_dir=${1:-${LSPATCH_CACHE_DIR:-"$repo_dir/artifacts/lspatch"}}
 mkdir -p -- "$output_dir"
 output_dir=$(CDPATH= cd -- "$output_dir" && pwd)
 asset="lspatch-$release-$build-$variant.jar"

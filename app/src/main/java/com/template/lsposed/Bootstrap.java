@@ -44,7 +44,7 @@ public final class Bootstrap {
             if (FeatureRegistry.KEY_ENABLED.equals(key) || FeatureRegistry.KEY_NATIVE_HOOKS.equals(key)) {
                 maybeStartNative(app);
             }
-            NativeBridge.updateSettings();
+            NativeBridge.updateSettingsIfChanged();
         });
 
         maybeStartNative(app);
@@ -87,7 +87,7 @@ public final class Bootstrap {
     }
 
     private static synchronized void maybeStartNative(Context app) {
-        if (nativeStarted) return;
+        if (!TemplateConfig.ENABLE_NATIVE_SHADOWHOOK || nativeStarted) return;
         if (!FeatureRegistry.getBool(FeatureRegistry.KEY_NATIVE_HOOKS)) return;
         nativeStarted = true;
         Thread worker = new Thread(

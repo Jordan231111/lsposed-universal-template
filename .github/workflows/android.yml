@@ -53,11 +53,26 @@ jobs:
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      - name: Build debug and release
+      - name: Build and lint Java-only and native APKs
+        env:
+          SIGNING_OPTION: ${{ (github.event_name == 'pull_request' || steps.signing.outputs.test_signing == 'true') && '-Ptemplate.localTestSigning=true' || '' }}
         run: |
-          ./gradlew ${{ (github.event_name == 'pull_request' || steps.signing.outputs.test_signing == 'true') && '-Ptemplate.localTestSigning=true' || '' }} \
-            :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
-            --stacktrace --warning-mode all
+          for java_only in true false; do
+            ./gradlew $SIGNING_OPTION "-Ptemplate.javaOnly=$java_only" \
+              :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
+              --stacktrace --warning-mode all
+            python3 - "$java_only" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          java_only = sys.argv[1] == "true"
+          for variant in ("debug", "release"):
+              apk = Path(f"app/build/outputs/apk/{variant}/app-{variant}.apk")
+              with zipfile.ZipFile(apk) as archive:
+                  abis = {n.split("/")[1] for n in archive.namelist() if n.startswith("lib/") and n.endswith(".so")}
+              if bool(abis) == java_only:
+                  sys.exit(f"Unexpected native payload in {apk}: {abis}")
+          PY
+          done
 
       - name: Remove staged signing key
         if: always()

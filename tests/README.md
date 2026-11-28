@@ -69,7 +69,8 @@ python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
 The builder creates a random package identity, an owned ARM64 native/Java host plus a configuration
 split, and an isolated configured module copy. Its native adapter hooks the host's exported test
 function through the normal feature runtime. The test-signing option
-generates and discards a key for this run. Omit it to verify a configured distribution identity.
+generates and discards a key for this run. Add `--java-only` to build a Java-only host and module.
+Run the same checker on either fixture. Omit `--test-signing` to verify a configured distribution identity.
 The fixture uses the delivery packager and checks its final embedded bytes. The UI checker reads
 the visible settings after a cold restart using ordinary ADB. It also verifies live native settings,
 dependency gating, original-function restoration, exact entry,

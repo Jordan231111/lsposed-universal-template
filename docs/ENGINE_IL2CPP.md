@@ -1,7 +1,6 @@
 # IL2CPP runtime contracts
 
-The maintained implementation is `app/src/main/cpp/il2cpp_runtime.{h,cpp}`. The former copy/paste
-bridge and RVA fallback examples have been removed. The module is engine-neutral by default.
+The optional IL2CPP runtime lives in `app/src/main/cpp/il2cpp_runtime.{h,cpp}`. Enable it for a host that supplies the required public runtime exports.
 
 Optional `start_observer` ready/retirement callbacks connect an adapter to the engine lifetime.
 The default integration wakes the feature runtime after readiness and invalidates it on retirement.

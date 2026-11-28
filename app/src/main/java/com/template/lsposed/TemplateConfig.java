@@ -48,7 +48,7 @@ public final class TemplateConfig {
     public static final boolean ENABLE_OVERLAY = true;
 
     /** Loads app/src/main/cpp and initializes ByteDance ShadowHook. Requires arm/arm64 process. */
-    public static final boolean ENABLE_NATIVE_SHADOWHOOK = true;
+    public static final boolean ENABLE_NATIVE_SHADOWHOOK = BuildConfig.HAS_NATIVE_RUNTIME;
 
     /** Opt in for an IL2CPP target. No metadata APIs run until managed initialization is observed. */
     public static final boolean ENABLE_IL2CPP_RUNTIME = false;
@@ -64,8 +64,7 @@ public final class TemplateConfig {
     public static final boolean SHADOWHOOK_RECORDS = VERBOSE_LOGS;
 
     /**
-     * Log tag used everywhere in the module. Keep it bland; module-branded tags are trivially
-     * greppable in logcat by target-app integrity sweeps.
+     * Logcat tag for module diagnostics.
      */
     public static final String LOG_TAG = "AppRuntime";
 

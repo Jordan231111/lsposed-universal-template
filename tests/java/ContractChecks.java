@@ -7,6 +7,7 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 /** Each case runs in a fresh JVM so process-scoped state matches a fresh app process. */
@@ -40,6 +41,21 @@ public class ContractChecks {
     @SuppressWarnings("unchecked")
     public static void main(String[] args) throws Exception {
         String test = args[0];
+        if (test.equals("settings_writer")) {
+            Path directory = Path.of(args[1]);
+            FeatureRegistry.initialize(new android.content.Context() {
+                @Override public File getFilesDir() { return directory.toFile(); }
+            });
+            Files.createFile(directory.resolve(args[2] + ".ready"));
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (!Files.exists(directory.resolve("start"))) {
+                check(System.nanoTime() < deadline, "Writer startup timed out");
+                Thread.sleep(5);
+            }
+            if (args[2].equals("number")) FeatureRegistry.setFloat("multiplier", 5.4f);
+            else FeatureRegistry.setBool("enabled", false);
+            return;
+        }
         if (test.startsWith("hook")) {
             XposedModule.failFirst = test.equals("hook_retry");
             ModuleEntry module = new ModuleEntry();
@@ -117,15 +133,53 @@ public class ContractChecks {
         }
         FeatureRegistry.initialize(null);
         switch (test) {
+            case "shared_settings": {
+                Path dir = Files.createTempDirectory("shared-settings");
+                Path state = dir.resolve(TemplateConfig.FEATURE_STATE_FILE_NAME);
+                Files.writeString(state, "{\"late\":3.5}");
+                Process[] writers = new Process[2];
+                try {
+                    String[] kinds = {"number", "toggle"};
+                    for (int i = 0; i < kinds.length; i++) {
+                        writers[i] = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                                "-cp", System.getProperty("java.class.path"), "ContractChecks", "settings_writer",
+                                dir.toString(), kinds[i]).inheritIO().start();
+                    }
+                    long deadline = System.nanoTime() + 5_000_000_000L;
+                    while (!(Files.exists(dir.resolve("number.ready")) && Files.exists(dir.resolve("toggle.ready")))) {
+                        check(System.nanoTime() < deadline, "Writers did not load the shared settings");
+                        Thread.sleep(5);
+                    }
+                    Files.createFile(dir.resolve("start"));
+                    for (Process writer : writers) check(writer.waitFor() == 0, "Writer failed");
+                    String result = Files.readString(state);
+                    check(result.contains("\"enabled\":false") && result.contains("\"multiplier\":5.4") &&
+                            result.contains("\"late\":3.5"), "Independent process edits were lost: " + result);
+                } finally {
+                    for (Process writer : writers) if (writer != null) writer.destroyForcibly();
+                    try (var files = Files.list(dir)) {
+                        for (Path file : files.toList()) Files.delete(file);
+                    }
+                    Files.delete(dir);
+                }
+                break;
+            }
             case "native_snapshot":
                 FeatureRegistry.setBool("enabled", false);
                 FeatureRegistry.setFloat("multiplier", 5.4f);
                 var values = FeatureRegistry.nativeSnapshot();
                 check(!values.enabled, "Snapshot missed the master setting");
+                var stamp = values.getClass().getDeclaredField("revision");
+                stamp.setAccessible(true);
+                var since = FeatureRegistry.class.getDeclaredMethod("nativeSnapshotSince", long.class);
+                since.setAccessible(true);
+                long published = stamp.getLong(values);
+                check(since.invoke(null, published) == null, "An unchanged snapshot was rebuilt");
                 int index = java.util.Arrays.asList(values.keys).indexOf("multiplier");
                 check(index >= 0 && values.values[index] == (double) 5.4f, "Snapshot lost a native numeric setting");
                 FeatureRegistry.setFloat("multiplier", 2f);
                 check(values.values[index] == (double) 5.4f, "Published settings changed after capture");
+                check(since.invoke(null, published) != null, "A newer settings snapshot was suppressed");
                 break;
             case "nan_write":
                 FeatureRegistry.setFloat("multiplier", 2f);

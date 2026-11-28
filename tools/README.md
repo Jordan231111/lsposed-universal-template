@@ -14,7 +14,8 @@ java -jar "$LSPATCH_JAR" --help
 
 The downloader pins LSPatch **v1.2 build 487**, verifies SHA-256 before publishing the download,
 and re-verifies cached JARs. It prints only the absolute JAR path to stdout; diagnostics go to
-stderr. Downloads stay in ignored `artifacts/lspatch/`. Use `--debug` for the matching debug JAR,
+stderr. Downloads use `artifacts/lspatch/` or the shared directory selected by `LSPATCH_CACHE_DIR`.
+Use `--debug` for the matching debug JAR,
 or pass an output directory after the optional flag. A checksum mismatch stops with an error;
 remove the corrupt cached file explicitly before retrying.
 
@@ -75,10 +76,6 @@ primary native-analysis workflow; JEB Pro is preferred for heavily obfuscated DE
 for a clean first pass. For IL2CPP, use il2cpp-dumper-rs first, InspectorRedux for a cross-check,
 and ILSpy on generated DummyDll assemblies. Runtime analysis complements these tools when
 metadata is only available after initialization.
-
-The old process-memory writer has been removed: its unchecked arguments and app-specific
-obfuscated-value layout were unsuitable for a reusable template. Do not treat a successful raw
-memory write as proof of instruction-cache coherence, thread safety or feature correctness.
 
 ## Verified non-root bundles
 

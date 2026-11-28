@@ -1,8 +1,6 @@
 # Frida reconnaissance
 
-Use a matching host, device runtime and bridge for your owned test process. The local emulator
-workflow was validated with Frida 17.26.3 and frida-tools 14.13.1. Recheck the read-only agent
-against the selected process when changing runtimes.
+Use compatible Frida host, device runtime and Java bridge versions for the test process. The agent uses the Frida 17 module-instance API.
 
 Discover the device instead of retaining a previous emulator port:
 
@@ -44,10 +42,7 @@ RPC equivalents are `modules`, `exports`, `classes`, `watchloads`, `stopwatching
 A custom Python/Gadget agent must bundle `frida-java-bridge` for Java queries; the Frida CLI
 supplies it. Native reconnaissance remains usable without Java. Class query output is bounded.
 
-Frida 17 removed static `Module.findExportByName` and `Module.enumerateExports`. The agent uses
-module instances and searches exports through their owning modules, which also avoids assuming
-that every emulator exposes a symbol through the global lookup namespace. See the
-[Frida 17 migration notes](https://frida.re/news/2025/05/17/frida-17-0-0-released/).
+Export queries use module instances. [Frida JavaScript API](https://frida.re/docs/javascript-api/)
 
 ## Keep observations separate from release behavior
 

@@ -7,14 +7,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
@@ -22,13 +25,13 @@ import java.util.regex.Pattern;
  * value. The overlay renders features as toggle rows; feature consumers read the live value at
  * every relevant hook invocation.
  *
- * <p>Persistence is best-effort file IO under the target app's {@code getFilesDir()} with an
- * innocuous filename. That keeps toggle state across the target app's process restarts but does
- * leave a file inside the target's sandbox.</p>
+ * <p>Each process owns its live values. Commits merge changed keys into a shared settings file
+ * under the host's {@code getFilesDir()}.</p>
  */
 public final class FeatureRegistry {
     private static final String FILE_NAME = TemplateConfig.FEATURE_STATE_FILE_NAME;
     private static final int MAX_STATE_BYTES = 64 * 1024;
+    private static final Pattern KEY = Pattern.compile("[A-Za-z0-9_.-]{1,96}");
 
     public static final String KEY_ENABLED = "enabled";
     public static final String KEY_MULTIPLIER = "multiplier";
@@ -48,7 +51,7 @@ public final class FeatureRegistry {
 
         private Feature(String key, String label, Type type,
                         boolean defaultBool, float defaultFloat, float min, float max, float step) {
-            if (key == null || !key.matches("[A-Za-z0-9_.-]{1,96}") || label == null || label.isBlank())
+            if (key == null || !KEY.matcher(key).matches() || label == null || label.isBlank())
                 throw new IllegalArgumentException("Feature key/label is invalid");
             if (type == Type.FLOAT && (!Float.isFinite(defaultFloat) || !Float.isFinite(min)
                     || !Float.isFinite(max) || !Float.isFinite(max - min) || min >= max
@@ -96,14 +99,15 @@ public final class FeatureRegistry {
     }
 
     private static final Map<String, Feature> FEATURES = new ConcurrentHashMap<>();
-    private static final CopyOnWriteArrayList<String> ORDER = new CopyOnWriteArrayList<>();
+    private static final List<String> ORDER = new ArrayList<>();
     private static final Map<String, Boolean> BOOLS = new ConcurrentHashMap<>();
     private static final Map<String, Float> FLOATS = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
-    private static final Map<String, String> LOADED_VALUES = new ConcurrentHashMap<>();
-    private static final AtomicLong revision = new AtomicLong();
+    private static final Map<String, String> LOADED_VALUES = new HashMap<>();
+    private static final Set<String> DIRTY = new HashSet<>();
+    private static long settingsRevision;
     private static volatile long catalogRevision;
-    private static long savedRevision;
+    private static boolean registering;
     private static volatile File storage;
     private static volatile boolean initialized;
 
@@ -111,13 +115,22 @@ public final class FeatureRegistry {
 
     /** Called once per process before the overlay is attached or any hook reads a value. */
     public static synchronized void initialize(Context ctx) {
+        if (registering) return;
         if (!initialized) {
             register(Feature.bool(KEY_ENABLED, "Module enabled", true));
             register(Feature.bool(KEY_NATIVE_HOOKS, "Native helpers at startup",
                     TemplateConfig.ENABLE_NATIVE_SHADOWHOOK));
             register(Feature.number(KEY_MULTIPLIER, "Example multiplier", 1f, 1f, 30f, 0.1f));
-            ModuleFeatures.register();
-            initialized = true;
+            registering = true;
+            try {
+                ModuleFeatures.register();
+            } catch (Throwable failure) {
+                FeatureState.setLastMessage("Feature registration failed: " + failure.getClass().getSimpleName());
+                if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Feature registration failed", failure);
+            } finally {
+                registering = false;
+                initialized = true;
+            }
         }
         // An early context-free lookup must not permanently prevent persistence initialization.
         if (ctx != null && storage == null) {
@@ -141,7 +154,7 @@ public final class FeatureRegistry {
             if (previous != null && previous.type != feature.type)
                 throw new IllegalArgumentException("A registered feature cannot change its value type");
             FEATURES.put(feature.key, feature);
-            ORDER.addIfAbsent(feature.key);
+            if (previous == null) ORDER.add(feature.key);
             if (feature.type == Type.BOOL) {
                 BOOLS.putIfAbsent(feature.key, feature.defaultBool);
             } else {
@@ -149,13 +162,14 @@ public final class FeatureRegistry {
                 float normalized = feature.normalize(value == null ? feature.defaultFloat : value);
                 FLOATS.put(feature.key, normalized);
                 renormalized = value != null && value != normalized;
-                if (renormalized) revision.incrementAndGet();
+                if (renormalized) DIRTY.add(feature.key);
             }
             if (previous == null) {
                 String loaded = LOADED_VALUES.get(feature.key);
                 if (loaded != null) applyRaw(feature.key, loaded);
             }
             catalogRevision++;
+            settingsRevision++;
         }
         if (initialized) notifyChanged(feature.key);
         if (renormalized) commit();
@@ -173,11 +187,13 @@ public final class FeatureRegistry {
     }
 
     public static final class NativeSnapshot {
+        final long revision;
         public final boolean enabled;
         public final String[] keys;
         public final double[] values;
 
-        private NativeSnapshot(boolean enabled, String[] keys, double[] values) {
+        private NativeSnapshot(long revision, boolean enabled, String[] keys, double[] values) {
+            this.revision = revision;
             this.enabled = enabled;
             this.keys = keys;
             this.values = values;
@@ -192,7 +208,11 @@ public final class FeatureRegistry {
             Feature feature = FEATURES.get(keys[i]);
             values[i] = feature.type == Type.BOOL ? (getBool(keys[i]) ? 1 : 0) : getFloat(keys[i]);
         }
-        return new NativeSnapshot(getBool(KEY_ENABLED), keys, values);
+        return new NativeSnapshot(settingsRevision, getBool(KEY_ENABLED), keys, values);
+    }
+
+    static synchronized NativeSnapshot nativeSnapshotSince(long published) {
+        return published == settingsRevision ? null : nativeSnapshot();
     }
 
     public static boolean getBool(String key) {
@@ -209,7 +229,7 @@ public final class FeatureRegistry {
             if (f == null || f.type != Type.BOOL) return;
             Boolean prev = BOOLS.put(key, value);
             changed = prev == null || prev != value;
-            if (changed) revision.incrementAndGet();
+            if (changed) { DIRTY.add(key); settingsRevision++; }
         }
         if (changed) notifyChanged(key);
         commit();
@@ -239,7 +259,7 @@ public final class FeatureRegistry {
             float clamped = f.normalize(value);
             Float prev = FLOATS.put(key, clamped);
             changed = prev == null || prev != clamped;
-            if (changed) revision.incrementAndGet();
+            if (changed) { DIRTY.add(key); settingsRevision++; }
         }
         if (changed) notifyChanged(key);
         if (persist) commit();
@@ -252,8 +272,9 @@ public final class FeatureRegistry {
             for (Feature f : snapshot) {
                 if (f.type == Type.BOOL) BOOLS.put(f.key, f.defaultBool);
                 else FLOATS.put(f.key, f.normalize(f.defaultFloat));
+                DIRTY.add(f.key);
             }
-            revision.incrementAndGet();
+            settingsRevision++;
         }
         commit();
         for (Feature f : snapshot) notifyChanged(f.key);
@@ -280,23 +301,34 @@ public final class FeatureRegistry {
     }
 
     public static synchronized void commit() {
-        long current = revision.get();
-        if (current != savedRevision && save()) savedRevision = current;
+        if (storage == null || DIRTY.isEmpty()) return;
+        // The settings inode changes on rename. Lock a stable sibling across processes.
+        File lockFile = new File(storage.getParentFile(), storage.getName() + ".lock");
+        try (FileOutputStream locks = new FileOutputStream(lockFile, true);
+             FileLock ignored = locks.getChannel().lock()) {
+            if (save(storage)) DIRTY.clear();
+        } catch (IOException | RuntimeException error) {
+            if (TemplateConfig.VERBOSE_LOGS) Log.w(TemplateConfig.LOG_TAG, "Feature settings commit failed", error);
+        }
     }
 
-    private static boolean save() {
-        File file = storage;
-        if (file == null) return false;
+    private static boolean save(File file) throws IOException {
         StringBuilder sb = new StringBuilder(256);
         sb.append("{");
         boolean first = true;
         Map<String, String> values = new HashMap<>(LOADED_VALUES);
-        for (Map.Entry<String, Boolean> e : BOOLS.entrySet()) values.put(e.getKey(), Boolean.toString(e.getValue()));
-        for (Map.Entry<String, Float> e : FLOATS.entrySet()) values.put(e.getKey(), Float.toString(e.getValue()));
+        Map<String, String> disk = parseValues(readDocument(file));
+        if (disk != null) values.putAll(disk);
+        for (String key : ORDER) {
+            if (DIRTY.contains(key) || !values.containsKey(key)) {
+                values.put(key, FEATURES.get(key).type == Type.BOOL
+                        ? Boolean.toString(getBool(key)) : Float.toString(getFloat(key)));
+            }
+        }
         for (Map.Entry<String, String> e : values.entrySet()) {
             if (!first) sb.append(',');
             first = false;
-            sb.append('"').append(escape(e.getKey())).append("\":")
+            sb.append('"').append(e.getKey()).append("\":")
                     .append(e.getValue());
         }
         sb.append('}');
@@ -307,33 +339,31 @@ public final class FeatureRegistry {
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(bytes);
             out.getFD().sync();
-        } catch (Throwable t) {
-            if (TemplateConfig.VERBOSE_LOGS) {
-                Log.w(TemplateConfig.LOG_TAG, "FeatureRegistry save failed", t);
-            }
-            return false;
         }
-        // Preserve the last complete settings file if atomic replacement fails.
-        return tmp.renameTo(file);
+        if (!tmp.renameTo(file)) return false;
+        LOADED_VALUES.putAll(values);
+        return true;
     }
 
-    private static synchronized void load() {
-        File file = storage;
-        if (file == null || !file.exists()) return;
-        if (file.length() > MAX_STATE_BYTES) return;
-        ByteArrayOutputStream buf = new ByteArrayOutputStream((int) file.length());
+    private static synchronized void load() throws IOException {
+        parseAndApply(readDocument(storage));
+    }
+
+    private static String readDocument(File file) throws IOException {
+        if (!file.exists()) return null;
+        long size = file.length();
+        if (size > MAX_STATE_BYTES) return null;
+        ByteArrayOutputStream buf = new ByteArrayOutputStream((int) size);
         try (FileInputStream in = new FileInputStream(file)) {
             byte[] chunk = new byte[512];
             int n;
             while ((n = in.read(chunk)) > 0) {
                 // Enforce the bound during reading too, in case another process grows the file.
-                if (buf.size() + n > MAX_STATE_BYTES) return;
+                if (buf.size() + n > MAX_STATE_BYTES) return null;
                 buf.write(chunk, 0, n);
             }
-        } catch (Throwable t) {
-            return;
         }
-        parseAndApply(new String(buf.toByteArray(), StandardCharsets.UTF_8));
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static final Pattern ENTRY = Pattern.compile(
@@ -341,22 +371,28 @@ public final class FeatureRegistry {
             + "(true|false|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\\s*(,|$)");
 
     private static void parseAndApply(String json) {
-        if (json == null) return;
+        Map<String, String> values = parseValues(json);
+        if (values == null) return;
+        LOADED_VALUES.putAll(values);
+        for (Map.Entry<String, String> entry : values.entrySet()) applyRaw(entry.getKey(), entry.getValue());
+        settingsRevision++;
+    }
+
+    private static Map<String, String> parseValues(String json) {
+        if (json == null) return null;
         String text = json.trim();
-        if (text.length() < 2 || text.charAt(0) != '{' || text.charAt(text.length() - 1) != '}') return;
+        if (text.length() < 2 || text.charAt(0) != '{' || text.charAt(text.length() - 1) != '}') return null;
         String body = text.substring(1, text.length() - 1).trim();
         Map<String, String> values = new HashMap<>();
         var matcher = ENTRY.matcher(body);
         int position = 0;
         while (position < body.length()) {
             matcher.region(position, body.length());
-            if (!matcher.lookingAt() || values.putIfAbsent(matcher.group(1), matcher.group(2)) != null) return;
+            if (!matcher.lookingAt() || values.putIfAbsent(matcher.group(1), matcher.group(2)) != null) return null;
             position = matcher.end();
-            if (",".equals(matcher.group(3)) && position == body.length()) return;
+            if (",".equals(matcher.group(3)) && position == body.length()) return null;
         }
-        // Validate the entire flat settings document before applying any values.
-        LOADED_VALUES.putAll(values);
-        for (Map.Entry<String, String> entry : values.entrySet()) applyRaw(entry.getKey(), entry.getValue());
+        return values;
     }
 
     private static void applyRaw(String key, String raw) {
@@ -374,7 +410,4 @@ public final class FeatureRegistry {
         }
     }
 
-    private static String escape(String value) {
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
 }

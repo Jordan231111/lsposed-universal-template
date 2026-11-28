@@ -17,6 +17,7 @@ def main():
     args = p.parse_args()
     fixture = json.loads(args.fixture.read_text())
     host, module = fixture["host_package"], fixture["module_package"]
+    java_only = fixture.get("java_only", False)
     if (not re.fullmatch(r"org\.template\.audit\.run[0-9a-f]{12}\.host", host)
             or module != host.removesuffix(".host") + ".module"):
         p.error("Expected the matching host and module of an owned generated fixture")
@@ -141,8 +142,9 @@ def main():
         find(tree(), "Template QA")
         checks.append("hide and reopen at the last bubble position")
         click("Reset"); click("Status")
-        assert any("Native helpers: available" in n.get("text", "") for n in tree().iter("node"))
-        checks.append("API102 embedded bootstrap and native JNI status")
+        expected_status = "Java-only module" if java_only else "Native helpers: available"
+        assert any(expected_status in n.get("text", "") for n in tree().iter("node"))
+        checks.append("API102 embedded bootstrap and " + expected_status)
         click("Example multiplier: 1.0")
         enter("5.4")
         # Android's soft keyboard can remain visible after dismissing the dialog.
@@ -157,10 +159,12 @@ def main():
         click("Increase QA fraction")
         locate("QA fraction: 1.125")
         checks.append("step buttons visit the slider tick adjacent to a partial final interval")
-        click("X"); native_value(108); open_panel()
+        enabled_value = 20 if java_only else 108
+        click("X"); native_value(enabled_value); open_panel()
         tap(switch("QA prerequisite")); click("X"); native_value(20); open_panel()
-        tap(switch("QA prerequisite")); click("X"); native_value(108); open_panel()
-        checks.append("live JNI settings drive an owned native hook and prerequisite removal restores its original")
+        tap(switch("QA prerequisite")); click("X"); native_value(enabled_value); open_panel()
+        checks.append("Java-only host function works throughout settings changes" if java_only else
+                      "live JNI settings drive an owned native hook and prerequisite removal restores its original")
         tap(switch("Module enabled"))
         assert switch("Module enabled").get("text") == "OFF"
         assert switch("Late QA toggle").get("text") == "ON"
@@ -172,7 +176,7 @@ def main():
         locate("Example multiplier: 5.4"); locate("QA integer: 8.0")
         assert switch("Module enabled").get("text") == "OFF"
         tap(switch("Module enabled")); click("X")
-        native_value(108)
+        native_value(enabled_value)
         checks.append("cold restart restores all feature values")
         for action in ("RECREATE ACTIVITY", "PORTRAIT", "LANDSCAPE"):
             click(action)

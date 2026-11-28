@@ -41,5 +41,5 @@ methods. Runtime acceptance, waiting and metadata readiness are distinct status 
 logging and operation recording are disabled by default; diagnostics remain available through
 Status. No test counters, Frida agent, dump or disassembler database is embedded in the module.
 
-The native startup setting does not unload native code. A consuming module must implement its own
-feature gates and teardown. `autoHotReload=false` remains appropriate until that teardown exists.
+The native startup control loads the library for the process lifetime. Use feature groups and
+release callback-owned resources during adapter teardown. `autoHotReload=false` remains appropriate until that teardown exists.

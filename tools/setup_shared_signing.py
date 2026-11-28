@@ -5,8 +5,8 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import re
 import subprocess
+from shared_signing import verify_project_pin
 
 
 def main():
@@ -24,9 +24,10 @@ def main():
         return
     if any(not value or "\n" in value or "\r" in value for value in values.values()):
         raise SystemExit("All shared signing secrets and the public certificate pin are required")
-    expected = values["TEMPLATE_CERT_SHA256"].replace(":", "").lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected):
-        raise SystemExit("Invalid shared certificate digest")
+    try:
+        expected = verify_project_pin(values["TEMPLATE_CERT_SHA256"])
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error)) from None
     destination = Path(os.environ["RUNNER_TEMP"]) / "shared-android-signing.p12"
     descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:

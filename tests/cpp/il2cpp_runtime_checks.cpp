@@ -75,6 +75,9 @@ int main(int argc, char** argv) {
         check(require(runtime.read_enum<std::int32_t>(field, f.instance)) == -2, "Signed enum value lost");
         check(!runtime.read_enum<std::uint32_t>(field, f.instance), "Enum signedness mismatch accepted");
         check(!runtime.read_enum<std::int64_t>(field, f.instance), "Enum width mismatch accepted");
+        affiliation->type.byref = true;
+        check(!runtime.read_enum<std::int32_t>(field, f.instance), "By-reference storage read as an enum value");
+        affiliation->type.byref = false;
         affiliation->enum_underlying = nullptr;
         check(!runtime.read_enum<std::int32_t>(field, f.instance), "Ordinary struct treated as enum");
         runtime.invalidate();

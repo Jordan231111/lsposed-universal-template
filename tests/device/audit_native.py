@@ -2,16 +2,14 @@
 """Build and run an owned delayed-load/native-hook fixture; touches no game package."""
 import argparse
 import json
-import os
 from pathlib import Path
-import platform
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import uuid
 import zipfile
+from android_toolchain import Toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,12 +24,9 @@ def main():
     args = p.parse_args()
     if not 0 <= args.delay <= 300:
         raise ValueError("Delay must be between 0 and 300 seconds")
-    sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
-    ndk = re.search(r'ndkVersion\s*=\s*"([^"]+)"', (ROOT / "app/build.gradle.kts").read_text())[1]
-    host = "darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64"
-    triple = "aarch64-linux-android28" if args.abi == "arm64-v8a" else "armv7a-linux-androideabi28"
-    compiler = sdk / "ndk" / ndk / "toolchains/llvm/prebuilt" / host / "bin" / (triple + "-clang++")
-    aar = next((Path.home() / ".gradle/caches/modules-2/files-2.1/com.bytedance.android/shadowhook/2.0.1").rglob("*.aar"))
+    toolchain = Toolchain(ROOT)
+    compiler = toolchain.compiler(args.abi)
+    aar = toolchain.shadowhook_aar()
     remote = "/data/local/tmp/template-native-" + uuid.uuid4().hex[:12]
 
     def adb(*parts, **kwargs):

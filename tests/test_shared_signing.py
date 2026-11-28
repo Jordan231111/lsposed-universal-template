@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("shared_identity", ROOT / "tools/shared_signing.py")
@@ -15,6 +16,28 @@ SPEC.loader.exec_module(SIGNING)
 
 
 class SharedSigningTests(unittest.TestCase):
+    def setUp(self):
+        self.pin = SIGNING.PIN_FILE.read_text().strip()
+
+    def test_default_profile_and_explicit_selection(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "home", return_value=Path(folder)):
+            directory = Path(folder) / ".android/signing"
+            directory.mkdir(parents=True)
+            key, password = directory / "fixture.p12", directory / "password"
+            key.touch()
+            password.write_text("example\n")
+            record = {"schema": 1, "storeType": "PKCS12", "keystore": str(key),
+                      "passwordFile": str(password), "certificateSha256": self.pin}
+            other = directory / "jordan-modules.json"
+            other.write_text(json.dumps({**record, "alias": "other"}))
+            self.assertEqual(SIGNING.signing_environment({})["TEMPLATE_KEY_ALIAS"], "other")
+            alternate = directory / "module.json"
+            alternate.write_text(json.dumps({**record, "alias": "alternate", "certificateSha256": "0" * 64}))
+            self.assertEqual(SIGNING.signing_environment({})["TEMPLATE_KEY_ALIAS"], "other")
+            with self.assertRaisesRegex(ValueError, "signing-certificate"):
+                SIGNING.signing_environment({"ANDROID_SIGNING_PROFILE": str(alternate)})
+            self.assertEqual(SIGNING.signing_environment({"ANDROID_SIGNING_PROFILE": str(other)})["TEMPLATE_KEY_ALIAS"], "other")
+
     def test_ci_uses_test_key_only_when_all_distribution_inputs_are_absent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -37,13 +60,13 @@ class SharedSigningTests(unittest.TestCase):
             root = Path(directory)
             key, password, profile = [root / name for name in ("identity.p12", "password", "profile.json")]
             key.write_bytes(b"key-material-is-validated-by-the-signing-tools")
-            password.write_text("fixture-value\n")
+            password.write_text(" fixture-value \n")
             profile.write_text(json.dumps({"schema": 1, "storeType": "PKCS12", "keystore": str(key),
-                "passwordFile": str(password), "alias": "selected", "certificateSha256": "a" * 64}))
+                "passwordFile": str(password), "alias": "selected", "certificateSha256": self.pin}))
             environment = {"ANDROID_SIGNING_PROFILE": str(profile)}
             loaded = SIGNING.signing_environment(environment)
             self.assertEqual(loaded["TEMPLATE_KS_PATH"], str(key))
-            self.assertEqual(loaded["TEMPLATE_KS_PASS"], "fixture-value")
+            self.assertEqual(loaded["TEMPLATE_KS_PASS"], " fixture-value ")
             self.assertEqual(loaded["TEMPLATE_KEY_ALIAS"], "selected")
             self.assertNotIn("TEMPLATE_KS_PASS", environment)
             for name in SIGNING.NAMES:

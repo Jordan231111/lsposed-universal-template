@@ -40,7 +40,7 @@ bool Gate::active() const noexcept {
             !publication_->retired.load(std::memory_order_acquire);
 }
 Plan::Plan(std::vector<Feature> features) : features_(std::move(features)),
-        states_(features_.size()), required_(features_.size()),
+        states_(features_.size()), required_(features_.size()), dependents_(features_.size()),
         publication_(std::make_shared<Gate::Publication>((features_.size() + 63) / 64)) {
     std::unordered_map<std::string, std::size_t> indices;
     for (std::size_t i = 0; i < features_.size(); ++i) {
@@ -48,14 +48,14 @@ Plan::Plan(std::vector<Feature> features) : features_(std::move(features)),
         if (feature.id.empty() || !feature.apply || !feature.remove || !indices.emplace(feature.id, i).second)
             throw std::invalid_argument("Feature groups require unique IDs and apply/remove callbacks");
     }
-    std::vector<std::vector<std::size_t>> dependencies(features_.size()), dependents(features_.size());
+    std::vector<std::vector<std::size_t>> dependencies(features_.size());
     std::vector<std::size_t> remaining(features_.size());
     for (std::size_t i = 0; i < features_.size(); ++i) {
         for (const auto& dependency : features_[i].dependencies) {
             auto found = indices.find(dependency);
             if (found == indices.end()) throw std::invalid_argument("Unknown feature dependency: " + dependency);
             dependencies[i].push_back(found->second);
-            dependents[found->second].push_back(i);
+            dependents_[found->second].push_back(i);
             ++remaining[i];
         }
         if (!remaining[i]) order_.push_back(i);
@@ -66,7 +66,7 @@ Plan::Plan(std::vector<Feature> features) : features_(std::move(features)),
         for (auto dependency : dependencies[index])
             for (const auto& required : required_[dependency]) words[required.word] |= required.mask;
         for (const auto& [word, mask] : words) required_[index].push_back({word, mask});
-        for (auto dependent : dependents[index])
+        for (auto dependent : dependents_[index])
             if (--remaining[dependent] == 0) order_.push_back(dependent);
     }
     if (order_.size() != features_.size()) throw std::invalid_argument("Feature dependency cycle");
@@ -102,9 +102,10 @@ bool Plan::remove(std::size_t index) {
     auto& state = states_[index];
     publish(index, false);
     if (!state.engaged) return true;
-    if (retired()) return false;
-    for (std::size_t other = 0; other < states_.size(); ++other) {
-        if (other != index && states_[other].engaged && depends_on(other, index)) {
+    if (retired() || state.cleanup_failed_this_pass) return false;
+    // Each engaged child retains its own prerequisites, including this group.
+    for (auto child : dependents_[index]) {
+        if (states_[child].engaged) {
             state.dirty = true;
             state.result = {Phase::cleanup_failed, "Dependent cleanup is pending"};
             return false;
@@ -113,6 +114,7 @@ bool Plan::remove(std::size_t index) {
     auto result = attempt(features_[index].remove);
     if (result.phase != Phase::active) {
         state.dirty = true;
+        state.cleanup_failed_this_pass = true;
         state.result = {Phase::cleanup_failed, std::move(result.detail)};
         return false;
     }
@@ -121,6 +123,10 @@ bool Plan::remove(std::size_t index) {
     return true;
 }
 void Plan::remove_dependents(std::size_t index) {
+    if (dependents_[index].empty()) {
+        remove(index);
+        return;
+    }
     for (auto it = order_.rbegin(); it != order_.rend(); ++it)
         if (depends_on(*it, index)) remove(*it);
 }
@@ -129,6 +135,7 @@ void Plan::reconcile(const Settings& settings, std::uint64_t generation) {
     std::vector<std::uint64_t> desired(publication_->size);
     for (std::size_t i = 0; i < features_.size(); ++i) {
         const auto& feature = features_[i];
+        states_[i].cleanup_failed_this_pass = false;
         states_[i].requested = (!feature.follows_master || settings.enabled) &&
                 (feature.toggle.empty() || settings.flag(feature.toggle));
         if (states_[i].requested) desired[i / 64] |= bit(i);
@@ -175,7 +182,10 @@ void Plan::reconcile(const Settings& settings, std::uint64_t generation) {
 void Plan::stop() {
     changed();
     close_gates();
-    for (auto it = order_.rbegin(); it != order_.rend(); ++it) remove(*it);
+    for (auto it = order_.rbegin(); it != order_.rend(); ++it) {
+        states_[*it].cleanup_failed_this_pass = false;
+        remove(*it);
+    }
 }
 std::string Plan::status() const {
     if (retired()) return "Native features: retired; restart required";

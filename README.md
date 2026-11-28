@@ -1,9 +1,10 @@
 # LSPosed Universal Template
 
 An Android 9+ module foundation for authorized Java/Kotlin and ARM/ARM64 native instrumentation.
-The same modern libxposed API-102 module can run under Vector or inside an LSPatch target.
-The template installs no game features, protection bypasses, automatic byte patches, or sample
-Activity hooks. The example menu value has no effect until a consuming module implements one.
+The modern libxposed API-102 module runs under Vector or inside an LSPatch target. The default
+build includes Java controls and ARM native helpers. A Java-only build provides the same Java
+entry points, settings and menu for hosts using other ABIs. The example controls are ready to
+connect to host-specific features.
 
 ## Supported foundation
 
@@ -51,11 +52,13 @@ python3 tools/configure-template.py \
 
 Edit `TemplateConfig.java` for target processes and optional IL2CPP initialization. The configure
 command keeps Java packages, JNI registration, module metadata and native library names aligned.
-Do not include a second XposedBridge/API-93 module flavor.
+Use `-Ptemplate.javaOnly=true` for a module without packaged native libraries. The flag can
+also be set in `gradle.properties` as `template.javaOnly=true`.
 
-The first build above generates a local test key. For distributable builds, select your signing
-profile with `ANDROID_SIGNING_PROFILE` or configure the five signing variables. Jordan's default
-profile is `~/.android/signing/jordan-modules.json`. [Signing instructions](SIGNING.md)
+The first build generates a local test key. **Sign every distributable module with the shared
+`jordan-modules` key.** The default profile is `~/.android/signing/jordan-modules.json`.
+The build and packager verify the repository's pinned release certificate.
+[Signing instructions and fingerprint](SIGNING.md)
 
 Engine detection runs on a bounded background worker. It reads the base and split archives
 once per installed path, retries unavailable archives, and checks for libraries loaded since the
@@ -83,14 +86,14 @@ the live setting to its new bounds and step. Integer controls are limited to
 the exact float integer range (±16,777,216). Numeric input is finite, bounded,
 and normalized to its declared step. Five-argument `number` preserves continuous float values.
 Settings use `.<module applicationId>.settings.json` inside the target's files directory, avoiding
-collisions between modules. A fork upgrading from `.rt_state` should explicitly retain/migrate its
-old filename if it needs existing preferences; unrelated modules' files are never imported.
+collisions between modules. Set `FEATURE_STATE_FILE_NAME` to use an application-specific existing
+settings file.
 
-Slider changes are live; persistence commits on drag completion or panel close. File replacement
-is atomic and failed writes preserve the previous file and remain retryable. The in-app values
-are target-process settings, not a companion-application preferences bridge.
-Persistence assumes one writing process, as in the default main-process scope. A fork enabling
-multiple writers needs a coordinator or process-specific filenames.
+Slider previews update live. Completing a drag or closing the panel commits pending changes.
+Each process keeps its live values and listeners locally. Writers serialize commits to the
+shared file and merge changed keys, including values registered after startup. Independent
+edits survive a restart. For the same key the last committed change wins. A failed write
+leaves the previous complete file available and can be retried.
 
 Native settings reach `module_features.cpp` through a coherent JNI snapshot. Define feature
 groups with explicit dependencies and apply/remove callbacks, then check the group's gate from
@@ -99,7 +102,7 @@ settings from being republished. It starts only when adapters are configured. Ja
 have package-load and application-context integration points.
 
 The native startup control governs initial loading. The master switch governs groups that
-follow it. An explicitly independent privacy group can retain its own setting.
+follow it. Independent groups can have their own toggles.
 The [adapter guide and executable fixture](docs/FEATURE_ADAPTERS.md) cover integration,
 thread ownership, direct instruction edits, hot-update interpreters and commands.
 
@@ -115,5 +118,5 @@ Tests, device fixtures, captures and instrumentation do not enter the module sou
 Runtime compatibility still needs representative target/ABI tests. `autoHotReload=false` is
 intentional: a consuming module must implement teardown before supporting code reload.
 
-The default APK contains ARM32 and ARM64 libraries. A Java-only x86 distribution needs its native
-build/dependency and ABI filters removed; disabling a runtime setting does not change APK ABIs.
+The default APK packages ARM32 and ARM64. A Java-only APK contains no native libraries and
+has no module ABI filter. Host, loader and framework support determine which processes can run it.

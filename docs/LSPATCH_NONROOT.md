@@ -6,7 +6,7 @@ after installation. Android 9/API 28 is the minimum; target-app requirements sti
 
 ## Signing
 
-Local builds load the shared identity described in [SIGNING.md](../SIGNING.md).
+Distributable bundles use the shared `jordan-modules` signing identity. [Signing configuration](../SIGNING.md)
 The standalone module, embedded module and every patched split use that identity.
 
 ```sh

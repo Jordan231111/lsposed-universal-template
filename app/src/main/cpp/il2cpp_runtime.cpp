@@ -316,7 +316,8 @@ Result<bool> Runtime::field_value(Field field, void* receiver, void* storage, in
     if (enumeration) {
         if (!api().class_is_enum || !api().class_enum_basetype)
             return failure<bool>("Enum metadata APIs are unavailable");
-        void* klass = type ? api().class_from_type(type) : nullptr;
+        if (!type || api().type_is_byref(type)) return failure<bool>("Enum field requires value storage");
+        void* klass = api().class_from_type(type);
         type = klass && api().class_is_enum(klass) ? api().class_enum_basetype(klass) : nullptr;
     }
     if (!storage || !type || api().type_is_byref(type) || api().type_get_type(type) != kind)
