@@ -1,122 +1,91 @@
 # LSPosed Universal Template
 
-An Android 9+ module foundation for authorized Java/Kotlin and ARM/ARM64 native instrumentation.
-The modern libxposed API-102 module runs under Vector or inside an LSPatch target. The default
-build includes Java controls and ARM native helpers. A Java-only build provides the same Java
-entry points, settings and menu for hosts using other ABIs. The example controls are ready to
-connect to host-specific features.
+Add a floating debug menu to an Android 9+ app or game you’re authorized to test. The
+template remembers your switches and sliders. Your Java or C++ code decides what they do.
 
-## Supported foundation
+[Try the demo](#try-the-demo) · [Build for your app](#build-for-your-app) · [Add a control](#add-a-control) · [Explore capabilities](#capabilities-and-entry-points)
 
-- Application/context bootstrap, exact package/process scope, and a lifecycle-bound [responsive feature menu](docs/MOD_MENU_STYLE.md).
-- Persistent bool and numeric controls, explicit numeric steps, direct input, and live updates.
-- ShadowHook shared-mode infrastructure and event-driven native-library discovery.
-- Optional compiled IL2CPP helpers: opaque metadata, full method signatures, typed field APIs,
-  owned thread attachments, GC roots, managed exception results, and calibrated native addresses.
-- A single read-only Frida reconnaissance agent; optional loader observation is explicit.
-- Verified release signing and an atomic, validated LSPatch/SAI bundle command.
+## Try the demo
 
-**Compatibility is evidence-based.** Engine detection is diagnostic, not permission to call an
-engine API. A protected runtime with replaced exports, a changed native ABI, or a stripped member
-can require an explicit adapter. No template can infer every application's semantics.
-See [IL2CPP contracts](docs/ENGINE_IL2CPP.md), [other engines](docs/ENGINE_NATIVE_WORKFLOWS.md),
-and [validation](docs/VALIDATION.md) for the supported contracts and verification procedure.
+Use **Python 3.11+** and **JDK 21**. In Android Studio’s SDK Manager, install **Android SDK
+Platform 37** and **Build Tools 37.0.0**. [SDK setup](https://developer.android.com/tools/sdkmanager)
 
-## Toolchain
-
-| Component | Pin |
-| --- | --- |
-| Android Gradle Plugin | 9.5.3 |
-| Gradle | 9.9.3, distribution SHA-256 verified |
-| JDK | 21 for builds and LSPatch; Java sources target 17 |
-| compile/target SDK | 37; device minimum 28 |
-| NDK | 30.0.16248370 (r30 LTS) |
-| Android SDK CMake | 4.1.2 |
-| AndroidX Annotation | 1.11.0, compileOnly |
-| libxposed API | 102.0.0, compileOnly |
-| ShadowHook | 2.0.1, Maven Prefab |
-| Frameworks | Vector 2.2; LSPatch 1.2 build 487 |
-
-Framework versions remain independent from the module's native dependency. Host Frida, server,
-and bridges must be a tested matching set; see [the Frida workflow](docs/FRIDA_EMULATOR_QUICKSTART.md).
-SDK CMake is intentionally pinned separately from a desktop CMake installation.
-
-## Configure and build
+Clone this repository. From the folder containing `gradlew`, build a non-root demo app
+with a disposable test key.
 
 ```sh
-python3 tools/configure-template.py \
-  --package com.yourname.yourmodule --name "Your Module" \
-  --target com.example.target --author "YourName" --native-lib module_runtime
-./gradlew -Ptemplate.localTestSigning=true :app:assembleDebug
+python3 tests/device/build_embedded_fixture.py --java-only --test-signing \
+  --output artifacts/demo
 ```
 
-Edit `TemplateConfig.java` for target processes and optional IL2CPP initialization. The configure
-command keeps Java packages, JNI registration, module metadata and native library names aligned.
-Use `-Ptemplate.javaOnly=true` for a module without packaged native libraries. The flag can
-also be set in `gradle.properties` as `template.javaOnly=true`.
+Copy `artifacts/demo/fixture.apks` to your phone and install it with Split APKs Installer
+(SAI). [Get SAI](https://github.com/Aefyr/SAI)
 
-The first build generates a local test key. **Sign every distributable module with the shared
-`jordan-modules` key.** The default profile is `~/.android/signing/jordan-modules.json`.
-The build and packager verify the repository's pinned release certificate.
-[Signing instructions and fingerprint](SIGNING.md)
+Open **Template QA Host**, tap the **Nyx** bubble and change **Example multiplier**.
+Force-stop and reopen the app to see your saved value.
 
-Engine detection runs on a bounded background worker. It reads the base and split archives
-once per installed path, retries unavailable archives, and checks for libraries loaded since the
-previous sample. The first activity can resume while diagnostics are running.
+## Build for your app
 
-```sh
-./gradlew :app:assembleRelease
-```
+1. **Choose the app.** Give `--package` a unique ID for your module. Set `--target` to the
+   application ID of the app that should show the menu. Repeat `--target` for more apps.
 
-For rootless delivery, use the [bundle workflow](docs/LSPATCH_NONROOT.md).
+   ```sh
+   python3 tools/configure-template.py \
+     --package com.example.readertools --name "Reader Tools" \
+     --target com.example.reader --author "Your Name"
+   ```
 
-## Adding a feature
+2. **Build a test APK.** Use the Java-only build for the menu and Java callbacks.
 
-Register application-specific controls in `ModuleFeatures.register()`. Existing registration
-callers and late registration remain supported, including values already loaded from disk.
+   ```sh
+   ./gradlew -Ptemplate.javaOnly=true -Ptemplate.localTestSigning=true \
+     :app:assembleDebug
+   ```
+
+   For **native C++**, install NDK `30.0.16248370` and CMake `4.1.2` through SDK Manager.
+   Omit `-Ptemplate.javaOnly=true` to build for ARM32 and ARM64.
+
+3. **Load the module.** Both options use modern libxposed API 102.
+
+   - **Rooted · Vector 2.2** — Install `app/build/outputs/apk/debug/app-debug.apk`, enable
+     **Reader Tools** for your target in Vector, then force-stop and reopen the target. [Vector](https://github.com/JingMatrix/Vector)
+   - **Non-rooted · LSPatch 1.2** — Package a release-signed module with the target’s
+     original APKs and install the resulting `.apks` with SAI. [Non-root bundle guide](docs/LSPATCH_NONROOT.md)
+
+**For distribution**, sign every module with **`jordan-modules`**. Run
+`./gradlew :app:assembleRelease` with the shared profile at
+`~/.android/signing/jordan-modules.json`. Add `-Ptemplate.javaOnly=true` for a Java-only
+release. [Signing setup and fingerprint](SIGNING.md) · [License](LICENSE)
+
+## Add a control
+
+To log app launches when a switch is on, replace these two methods in [ModuleFeatures.java](app/src/main/java/com/template/lsposed/ModuleFeatures.java).
 
 ```java
-FeatureRegistry.register(FeatureRegistry.Feature.bool("feature", "Feature", false));
-FeatureRegistry.register(FeatureRegistry.Feature.integer("amount", "Amount", 1, 1, 100));
-FeatureRegistry.register(FeatureRegistry.Feature.number("ratio", "Ratio", 1f, 0f, 2f, 0.05f));
+public static void register() {
+    FeatureRegistry.register(
+            FeatureRegistry.Feature.bool("log_start", "Log app starts", false));
+}
+
+public static void onApplicationReady(Context app) {
+    if (FeatureState.isEnabled() && FeatureRegistry.getBool("log_start")) {
+        android.util.Log.i("ReaderTools", "Started " + app.getPackageName());
+    }
+}
 ```
 
-The open menu picks up new and redefined controls. Replacing a numeric definition normalizes
-the live setting to its new bounds and step. Integer controls are limited to
-the exact float integer range (±16,777,216). Numeric input is finite, bounded,
-and normalized to its declared step. Five-argument `number` preserves continuous float values.
-Settings use `.<module applicationId>.settings.json` inside the target's files directory, avoiding
-collisions between modules. Set `FEATURE_STATE_FILE_NAME` to use an application-specific existing
-settings file.
+Update the installed module (Vector) or rebuild and reinstall the bundle (LSPatch).
+Turn on **Log app starts** and restart the target. For the example app, Logcat will show
+`ReaderTools: Started com.example.reader`.
 
-Slider previews update live. Completing a drag or closing the panel commits pending changes.
-Each process keeps its live values and listeners locally. Writers serialize commits to the
-shared file and merge changed keys, including values registered after startup. Independent
-edits survive a restart. For the same key the last committed change wins. A failed write
-leaves the previous complete file available and can be retried.
+## Capabilities and entry points
 
-Native settings reach `module_features.cpp` through a coherent JNI snapshot. Define feature
-groups with explicit dependencies and apply/remove callbacks, then check the group's gate from
-its proxy. The worker coalesces updates, handles partial installation cleanup and prevents stale
-settings from being republished. It starts only when adapters are configured. Java adapters also
-have package-load and application-context integration points.
-
-The native startup control governs initial loading. The master switch governs groups that
-follow it. Independent groups can have their own toggles.
-The [adapter guide and executable fixture](docs/FEATURE_ADAPTERS.md) cover integration,
-thread ownership, direct instruction edits, hot-update interpreters and commands.
-
-## Checks
-
-```sh
-python3 -m unittest discover -s tests -v
-./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
-```
-
-[Tests](tests/README.md) compile production implementations and exercise negative contracts.
-Tests, device fixtures, captures and instrumentation do not enter the module source sets.
-Runtime compatibility still needs representative target/ABI tests. `autoHotReload=false` is
-intentional: a consuming module must implement teardown before supporting code reload.
-
-The default APK packages ARM32 and ARM64. A Java-only APK contains no native libraries and
-has no module ABI filter. Host, loader and framework support determine which processes can run it.
+| I want to… | Start here |
+| --- | --- |
+| Select target packages and processes | [Template settings](app/src/main/java/com/template/lsposed/TemplateConfig.java) |
+| Add switches, integer controls or stepped sliders | [Feature registry](app/src/main/java/com/template/lsposed/FeatureRegistry.java) · [Menu controls](docs/MOD_MENU_STYLE.md) |
+| Run Java code at package load or after settings load | [Lifecycle callbacks](docs/FEATURE_ADAPTERS.md#integration-points) |
+| Group native features by dependency or wait for a library | [C++ entry point](app/src/main/cpp/module_features.cpp) · [Feature groups](docs/FEATURE_ADAPTERS.md) · [ShadowHook](docs/SHADOWHOOK_NOTES.md) |
+| Read Unity metadata or integrate another engine | [IL2CPP helpers](docs/ENGINE_IL2CPP.md) · [Engine guides](docs/ENGINE_NATIVE_WORKFLOWS.md) |
+| Inspect ELF files, loaded classes or libraries | [Host tools](tools/README.md) · [Frida agent](docs/FRIDA_EMULATOR_QUICKSTART.md) |
+| Test a change on a computer or device | [Test commands and fixtures](tests/README.md) |
