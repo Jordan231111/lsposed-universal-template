@@ -61,6 +61,27 @@ def validate_identities(identities):
         raise ValueError("Invalid split identity")
 
 
+def check_destination(path, protected):
+    if path.is_dir():
+        raise ValueError(f"Expected an output file: {path}")
+    for source in protected:
+        if (path == source or path in source.parents or source in path.parents
+                or (path.exists() and source.exists() and path.samefile(source))):
+            raise ValueError(f"Output path conflicts with an input or another output: {path}")
+
+
+def publish_bundle(bundle, output, receipt_path, receipt):
+    if receipt_path is None:
+        bundle.replace(output)
+        return
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".receipt-", dir=receipt_path.parent) as folder:
+        staged = Path(folder) / "receipt.json"
+        staged.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        bundle.replace(output)
+        staged.replace(receipt_path)
+
+
 def verify_embedded(base, module_hash, original_hash):
     with zipfile.ZipFile(base) as archive:
         names = archive.namelist()
@@ -89,6 +110,7 @@ def main():
     parser.add_argument("apks", nargs="+", type=Path, help="Original unpatched base and every required split")
     args = parser.parse_args()
     module, output = args.module.resolve(), args.output.resolve()
+    receipt_path = args.receipt.resolve() if args.receipt else None
     inputs = [path.resolve() for path in args.apks]
     env = signing_environment()
     key = Path(env["TEMPLATE_KS_PATH"])
@@ -97,10 +119,9 @@ def main():
     for path in (module, key, *inputs):
         if not path.is_file():
             raise ValueError(f"Required input missing: {path}")
-    if output in (module, key, *inputs):
-        raise ValueError("The output must not overwrite an input or signing key")
-    if args.receipt and args.receipt.resolve() in (module, key, output, *inputs):
-        raise ValueError("The receipt must not overwrite an input, signing key or bundle")
+    check_destination(output, (module, key, *inputs))
+    if receipt_path:
+        check_destination(receipt_path, (module, key, output, *inputs))
     cert = subprocess.run(["keytool", "-exportcert", "-keystore", str(key), "-storepass:env",
                            "TEMPLATE_KS_PASS", "-alias", env["TEMPLATE_KEY_ALIAS"]],
                           env=env, capture_output=True)
@@ -146,9 +167,9 @@ def main():
         ordered = [originals[""]] + [originals[split] for split in sorted(originals) if split]
         run("java", "-cp", jar, ROOT / "tools/RunLspatch.java", jar, key, "-m", module, "-o", stage, "-l", "2", *ordered, env=env)
         patched = sorted(stage.glob("*.apk"))
-        if len(patched) != len(identities) or set(map(apk_identity, patched)) != set(identities):
-            raise ValueError("Patching changed the package/version/split composition")
-        base = next(path for path in patched if not apk_identity(path)[2])
+        if len(patched) != len(identities):
+            raise ValueError("Patching changed the APK count")
+        final_apks = {}
         for path in patched:
             aligned = subprocess.run(["zipalign", "-c", "-P", "16", "4", str(path)], capture_output=True)
             if aligned.returncode:
@@ -161,6 +182,10 @@ def main():
             run("zipalign", "-c", "-P", "16", "4", path)
             if signer(path) != expected:
                 raise ValueError("Patched APK signing identity mismatch")
+            final_apks[apk_identity(path)] = path
+        if set(final_apks) != set(identities):
+            raise ValueError("Patching changed the package/version/split composition")
+        base = next(path for (_, _, split), path in final_apks.items() if not split)
         verify_embedded(base, module_hash, original_hash)
         bundle = stage / "candidate.apks"
         with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -173,10 +198,7 @@ def main():
                    "certificate_sha256": expected,
                    "identities": identities, "patcher": "LSPatch 1.2 build 487", "signature_level": 2,
                    "zip_alignment": 16384}
-        bundle.replace(output)
-    if args.receipt:
-        args.receipt.parent.mkdir(parents=True, exist_ok=True)
-        args.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+        publish_bundle(bundle, output, receipt_path, receipt)
     print(json.dumps({"bundle": str(output), **receipt}, indent=2))
 
 

@@ -34,6 +34,7 @@ async function main() {
     c.onMatch('Other'); c.onComplete();
   }};
   const limited = await context.recon.classes('^Example', 3);
+  await assert.rejects(context.recon.classes('['), /regular expression/i);
   assert.equal(limited.matches.length, 3); assert.equal(limited.total, 1005); assert.equal(limited.truncated, true);
   assert.equal((await context.recon.classes('^Example', Infinity)).matches.length, 1000);
   assert.equal(context.recon.watchLoads(), 2); assert.equal(context.recon.watchLoads(), 2);

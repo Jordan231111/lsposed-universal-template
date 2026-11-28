@@ -10,6 +10,8 @@ find_package(shadowhook REQUIRED CONFIG)
 
 add_library(template_native SHARED
         template_native.cpp
+        feature_runtime.cpp
+        module_features.cpp
         native_utils.cpp
         library_observer.cpp
         il2cpp_runtime.cpp

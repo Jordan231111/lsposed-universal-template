@@ -69,8 +69,8 @@ For rootless delivery, use the [bundle workflow](docs/LSPATCH_NONROOT.md).
 
 ## Adding a feature
 
-Register application-specific controls before `Bootstrap.start`, or alongside the registrations
-in `FeatureRegistry.initialize`. Late registration also retains values already loaded from disk.
+Register application-specific controls in `ModuleFeatures.register()`. Existing registration
+callers and late registration remain supported, including values already loaded from disk.
 
 ```java
 FeatureRegistry.register(FeatureRegistry.Feature.bool("feature", "Feature", false));
@@ -92,9 +92,16 @@ are target-process settings, not a companion-application preferences bridge.
 Persistence assumes one writing process, as in the default main-process scope. A fork enabling
 multiple writers needs a coordinator or process-specific filenames.
 
-Every real hook must read its own live setting and the module enable flag. Registering a menu
-control does not implement native behavior or an undo operation. The native startup control
-controls initial setup; it does not unload a library or undo downstream hooks.
+Native settings reach `module_features.cpp` through a coherent JNI snapshot. Define feature
+groups with explicit dependencies and apply/remove callbacks, then check the group's gate from
+its proxy. The worker coalesces updates, handles partial installation cleanup and prevents stale
+settings from being republished. It starts only when adapters are configured. Java adapters also
+have package-load and application-context integration points.
+
+The native startup control governs initial loading. The master switch governs groups that
+follow it. An explicitly independent privacy group can retain its own setting.
+The [adapter guide and executable fixture](docs/FEATURE_ADAPTERS.md) cover integration,
+thread ownership, direct instruction edits, hot-update interpreters and commands.
 
 ## Checks
 

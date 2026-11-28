@@ -117,6 +117,16 @@ public class ContractChecks {
         }
         FeatureRegistry.initialize(null);
         switch (test) {
+            case "native_snapshot":
+                FeatureRegistry.setBool("enabled", false);
+                FeatureRegistry.setFloat("multiplier", 5.4f);
+                var values = FeatureRegistry.nativeSnapshot();
+                check(!values.enabled, "Snapshot missed the master setting");
+                int index = java.util.Arrays.asList(values.keys).indexOf("multiplier");
+                check(index >= 0 && values.values[index] == (double) 5.4f, "Snapshot lost a native numeric setting");
+                FeatureRegistry.setFloat("multiplier", 2f);
+                check(values.values[index] == (double) 5.4f, "Published settings changed after capture");
+                break;
             case "nan_write":
                 FeatureRegistry.setFloat("multiplier", 2f);
                 FeatureRegistry.setFloat("multiplier", Float.NaN);

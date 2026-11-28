@@ -116,6 +116,7 @@ public final class FeatureRegistry {
             register(Feature.bool(KEY_NATIVE_HOOKS, "Native helpers at startup",
                     TemplateConfig.ENABLE_NATIVE_SHADOWHOOK));
             register(Feature.number(KEY_MULTIPLIER, "Example multiplier", 1f, 1f, 30f, 0.1f));
+            ModuleFeatures.register();
             initialized = true;
         }
         // An early context-free lookup must not permanently prevent persistence initialization.
@@ -171,6 +172,29 @@ public final class FeatureRegistry {
         return out;
     }
 
+    public static final class NativeSnapshot {
+        public final boolean enabled;
+        public final String[] keys;
+        public final double[] values;
+
+        private NativeSnapshot(boolean enabled, String[] keys, double[] values) {
+            this.enabled = enabled;
+            this.keys = keys;
+            this.values = values;
+        }
+    }
+
+    /** One coherent settings update. Native adapters convert these values to their own atomics. */
+    public static synchronized NativeSnapshot nativeSnapshot() {
+        String[] keys = ORDER.toArray(new String[0]);
+        double[] values = new double[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            Feature feature = FEATURES.get(keys[i]);
+            values[i] = feature.type == Type.BOOL ? (getBool(keys[i]) ? 1 : 0) : getFloat(keys[i]);
+        }
+        return new NativeSnapshot(getBool(KEY_ENABLED), keys, values);
+    }
+
     public static boolean getBool(String key) {
         Boolean value = BOOLS.get(key);
         if (value != null) return value;
@@ -179,13 +203,15 @@ public final class FeatureRegistry {
     }
 
     public static void setBool(String key, boolean value) {
-        Feature f = FEATURES.get(key);
-        if (f == null || f.type != Type.BOOL) return;
-        Boolean prev = BOOLS.put(key, value);
-        if (prev == null || prev != value) {
-            revision.incrementAndGet();
-            notifyChanged(key);
+        boolean changed;
+        synchronized (FeatureRegistry.class) {
+            Feature f = FEATURES.get(key);
+            if (f == null || f.type != Type.BOOL) return;
+            Boolean prev = BOOLS.put(key, value);
+            changed = prev == null || prev != value;
+            if (changed) revision.incrementAndGet();
         }
+        if (changed) notifyChanged(key);
         commit();
     }
 

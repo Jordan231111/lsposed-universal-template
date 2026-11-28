@@ -17,6 +17,36 @@ SPEC.loader.exec_module(PACKAGING)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_output_paths_must_name_distinct_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            original = root / "original.apk"
+            original.write_bytes(b"fixture")
+            alias = root / "another-name"
+            alias.hardlink_to(original)
+            output = root / "result.apks"
+            for path in (root, original, alias, output, output / "receipt"):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    PACKAGING.check_destination(path, (original, output))
+            PACKAGING.check_destination(root / "receipt.json", (original, output))
+
+    def test_receipt_staging_preserves_previous_output_on_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bundle, output, receipt = [root / name for name in ("candidate", "output", "receipt")]
+            bundle.write_bytes(b"new")
+            output.write_bytes(b"old")
+            receipt.write_text("old receipt")
+            with self.assertRaises(OSError):
+                PACKAGING.publish_bundle(bundle, output, receipt / "child", {})
+            self.assertEqual(output.read_bytes(), b"old")
+            previous = root / "previous"
+            previous.hardlink_to(receipt)
+            PACKAGING.publish_bundle(bundle, output, receipt, {"run": 2})
+            self.assertEqual(output.read_bytes(), b"new")
+            self.assertEqual(json.loads(receipt.read_text()), {"run": 2})
+            self.assertEqual(previous.read_text(), "old receipt")
+
     def test_mixed_or_duplicate_split_sets(self):
         base = ("com.example.target", "1", "")
         for invalid in ([], [base, base], [("com.example.target", "1", "config.a")],

@@ -44,3 +44,34 @@ steps, late registration, saved settings, rotation, recreation and resume.
 The native fixtures passed delayed discovery, retirement, two runtime lifetimes and four
 cancellations before the first managed invocation on both devices. Android 17 ran with
 16 KiB pages. ARM32 was built and packaged in this review. Runtime evidence is limited to ARM64.
+
+## Native and adapter follow-up on 2026-11-28
+
+The extended suite passed 97 checks in the template and its configured copy. The feature
+runtime additionally passed nine ThreadSanitizer cases, including coalesced concurrent updates,
+retirement, incomplete cleanup and a 130-group dependency chain. Both Android variants built
+and passed lint.
+
+The owned embedded fixture passed ten checks on Android 12 ARM64 and Android 17 ARM64 with
+16 KiB pages and 150% text scale. Its actual native test function followed a live multiplier,
+returned to the original result when its prerequisite or master was disabled, and resumed after
+reenabling. The fixture uses the normal registry, JNI, library observer, shared hook and packaging
+entry points. Its window-inset and static C++ runtime fixes also keep the test host usable on
+Android 17.
+
+The synthetic IL2CPP observer passed two lifetimes, four cancelled waits and metadata-validation
+failure cleanup. Its ready/retirement callbacks were counted. Enum-field tests cover signedness,
+width, ordinary structs and missing optional APIs. Frida 17.26.3 loaded the reconnaissance script
+in an owned native host process. Its host contract test also checks invalid-regex Promise rejection.
+
+An Android 12 ARM64 mapping fixture with 1,024 additional owned file mappings measured median
+thread CPU per snapshot of 1,050.91 microseconds before and 688.95 after removing unused pathname
+parsing and the intermediate copy. Nine alternating samples each performed 100 snapshots.
+On the Mac, seven alternating runs of a raw ELF offset query against an 8 MB fixture with
+250,000 relative relocations changed median wall time from 89.98 ms to 52.44 ms and maximum
+resident memory from 60.28 MiB to 25.41 MiB. Relocation commands retain their complete index.
+These measurements describe the selected helper workloads.
+
+The reference applications supplied source-level integration and protection examples. Their
+gameplay, account flows and backend enforcement were not rerun during this template follow-up.
+ARM32 runtime and long-duration battery behavior require separate device measurements.

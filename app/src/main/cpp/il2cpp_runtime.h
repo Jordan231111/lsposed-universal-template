@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -68,6 +69,9 @@ struct Api {
 #define TEMPLATE_IL2CPP_DECLARE(ret, name, args) ret (*name) args = nullptr;
     TEMPLATE_IL2CPP_APIS(TEMPLATE_IL2CPP_DECLARE)
 #undef TEMPLATE_IL2CPP_DECLARE
+    // Optional capabilities keep primitive and reference operations usable on reduced APIs.
+    bool (*class_is_enum)(void*){};
+    const void* (*class_enum_basetype)(void*){};
 };
 
 template<class T> struct Result {
@@ -88,9 +92,8 @@ struct Environment {
 struct State {
     Api api;
     Environment environment;
-    // Low bit = initialized; upper bits = lifetime. One atomic prevents a delayed readiness
-    // notification from resurrecting a runtime already invalidated by shutdown/unload.
-    std::atomic<std::uint64_t> lifecycle{2};
+    // Each lifetime passes through unbound (00), bound (10), then initialized (11).
+    std::atomic<std::uint64_t> lifecycle{0};
 };
 
 struct Class { void* handle{}; std::shared_ptr<State> state; std::uint64_t generation{}; };
@@ -203,6 +206,13 @@ public:
         static_assert(primitive_kind<T>() != 0, "Use write_object for references");
         return field_value(field, receiver, &value, primitive_kind<T>(), true);
     }
+    template<class T> Result<T> read_enum(Field field, void* receiver = nullptr) const {
+        static_assert(primitive_kind<T>() >= 0x04 && primitive_kind<T>() <= 0x0b,
+                      "Use the enum's exact signed or unsigned integral representation");
+        T out{};
+        auto result = field_value(field, receiver, &out, primitive_kind<T>(), false, true);
+        return {out, result.error};
+    }
     template<class T> Result<T> unbox(const Root& object) const {
         static_assert(primitive_kind<T>() != 0, "Only exact primitive unboxing is supported");
         T out{};
@@ -218,11 +228,12 @@ public:
 
 private:
     std::shared_ptr<State> state_ = std::make_shared<State>();
-    std::uint64_t bound_lifecycle_{};
+    std::mutex bind_mutex_; // Serialize API table writers. Retirement never waits on a resolver.
     bool valid(Class value) const;
     bool type_matches(const void* type, const char* expected) const;
     Result<bool> check_field(Field field, void* receiver, bool write) const;
-    Result<bool> field_value(Field field, void* receiver, void* storage, int kind, bool write) const;
+    Result<bool> field_value(Field field, void* receiver, void* storage, int kind, bool write,
+                            bool enumeration = false) const;
     Result<bool> unbox_value(const Root& object, void* storage, std::size_t size, int kind) const;
 };
 

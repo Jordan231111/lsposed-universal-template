@@ -27,8 +27,8 @@ public final class TemplateConfig {
 
     /**
      * Process suffixes that are never hooked, even if {@link #TARGET_PROCESS_SUFFIXES} matches.
-     * These cover the most common anti-cheat / telemetry / pusher satellites that games ship.
-     * Add your own; keep the defaults.
+     * Common auxiliary processes are excluded initially. Review both lists for the target,
+     * including engines or services that legitimately run outside the main process.
      */
     public static final String[] SKIP_PROCESS_SUFFIXES = {
             ":push", ":pushservice", ":pushcore",

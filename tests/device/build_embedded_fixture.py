@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import secrets
@@ -51,7 +52,7 @@ def build(work, signing):
     package = "org.template.audit.run" + run_id
     host, module = package + ".host", package + ".module"
     sdk = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
-    platform = sdk / "platforms/android-37.0/android.jar"
+    android_jar = sdk / "platforms/android-37.0/android.jar"
     tools = sdk / "build-tools/37.0.0"
     log = work / "build.log"
 
@@ -68,11 +69,21 @@ import android.os.Bundle;
 import android.widget.*;
 import android.content.pm.ActivityInfo;
 public final class MainActivity extends Activity {
+  static { System.loadLibrary("fixture_host"); }
+  private static native int computeValue(int input);
   @Override public void onCreate(Bundle state) {
     super.onCreate(state);
+    if (getActionBar() != null) getActionBar().hide();
     LinearLayout layout = new LinearLayout(this); layout.setOrientation(1);
-    layout.setPadding(24, 120, 24, 24);
+    layout.setOnApplyWindowInsetsListener((view, insets) -> {
+      view.setPadding(24 + insets.getSystemWindowInsetLeft(), 24 + insets.getSystemWindowInsetTop(),
+          24 + insets.getSystemWindowInsetRight(), 24 + insets.getSystemWindowInsetBottom());
+      return insets;
+    });
     TextView title = new TextView(this); title.setText("Owned template QA host"); layout.addView(title);
+    Button nativeCheck = new Button(this); nativeCheck.setText("Check native feature");
+    nativeCheck.setOnClickListener(v -> title.setText("Native fixture value " + computeValue(10)));
+    layout.addView(nativeCheck);
     Button recreate = new Button(this); recreate.setText("Recreate Activity");
     recreate.setOnClickListener(v -> recreate()); layout.addView(recreate);
     Button landscape = new Button(this); landscape.setText("Landscape");
@@ -91,13 +102,20 @@ public final class MainActivity extends Activity {
     });
     layout.addView(replace);
     setContentView(layout);
+    layout.requestApplyInsets();
   }
 }
 ''')
     classes, dex = fixture / "classes", fixture / "dex"
     classes.mkdir(); dex.mkdir()
-    run("javac", "-source", "17", "-target", "17", "-classpath", platform, "-d", classes, source)
-    run(tools / "d8", "--min-api", "28", "--lib", platform, "--output", dex, *classes.rglob("*.class"))
+    run("javac", "-source", "17", "-target", "17", "-classpath", android_jar, "-d", classes, source)
+    run(tools / "d8", "--min-api", "28", "--lib", android_jar, "--output", dex, *classes.rglob("*.class"))
+    ndk = re.search(r'ndkVersion\s*=\s*"([^"]+)"', (ROOT / "app/build.gradle.kts").read_text())[1]
+    host_tools = "darwin-x86_64" if platform.system() == "Darwin" else "linux-x86_64"
+    compiler = sdk / "ndk" / ndk / "toolchains/llvm/prebuilt" / host_tools / "bin/aarch64-linux-android28-clang++"
+    native_host = fixture / "libfixture_host.so"
+    run(compiler, "-shared", "-fPIC", "-static-libstdc++", "-O0", "-Wl,-z,max-page-size=16384",
+        ROOT / "tests/device/feature_host.cpp", "-o", native_host)
     apks = []
     for split in ("", "config.qa"):
         name = "split_config.qa" if split else "base"
@@ -109,10 +127,11 @@ public final class MainActivity extends Activity {
  {'' if split else '<activity android:name="org.template.audit.host.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'}
  </application></manifest>''')
         unsigned, aligned, signed = [fixture / (name + suffix) for suffix in (".unsigned.apk", ".aligned.apk", ".apk")]
-        run(tools / "aapt2", "link", "--manifest", manifest, "-I", platform, "-o", unsigned)
+        run(tools / "aapt2", "link", "--manifest", manifest, "-I", android_jar, "-o", unsigned)
         if not split:
             with zipfile.ZipFile(unsigned, "a") as archive:
                 archive.write(dex / "classes.dex", "classes.dex")
+                archive.write(native_host, "lib/arm64-v8a/libfixture_host.so")
         run(tools / "zipalign", "-P", "16", "4", unsigned, aligned)
         run(tools / "apksigner", "sign", "--ks", signing["TEMPLATE_KS_PATH"], "--ks-pass", "env:TEMPLATE_KS_PASS",
             "--ks-key-alias", signing["TEMPLATE_KEY_ALIAS"], "--key-pass", "env:TEMPLATE_KEY_PASS", "--out", signed, aligned)
@@ -127,14 +146,16 @@ public final class MainActivity extends Activity {
     shutil.copytree(ROOT, copy, ignore=ignore)
     run(sys.executable, copy / "tools/configure-template.py", "--package", module, "--name", "Template QA",
         "--target", host, "--author", "Fixture", "--native-lib", "qa_runtime")
-    registry = copy / "app/src/main/java" / module.replace(".", "/") / "FeatureRegistry.java"
-    registry.write_text(registry.read_text().replace('            initialized = true;',
-        '            register(Feature.integer("qa_integer", "QA integer", 3, 1, 100));\n'
-        '            register(Feature.number("qa_fraction", "QA fraction", 1.125f, 0f, 1.125f, 0.5f));\n'
-        '            addListener(key -> {\n'
-        '                if (KEY_ENABLED.equals(key) && !getBool(KEY_ENABLED) && !FEATURES.containsKey("qa_late"))\n'
-        '                    register(Feature.bool("qa_late", "Late QA toggle", true));\n'
-        '            });\n            initialized = true;'))
+    extension = copy / "app/src/main/java" / module.replace(".", "/") / "ModuleFeatures.java"
+    extension.write_text(extension.read_text().replace("public static void register() {", '''public static void register() {
+        FeatureRegistry.register(FeatureRegistry.Feature.integer("qa_integer", "QA integer", 3, 1, 100));
+        FeatureRegistry.register(FeatureRegistry.Feature.number("qa_fraction", "QA fraction", 1.125f, 0f, 1.125f, 0.5f));
+        FeatureRegistry.register(FeatureRegistry.Feature.bool("qa_prerequisite", "QA prerequisite", true));
+        FeatureRegistry.addListener(key -> {
+            if (FeatureRegistry.KEY_ENABLED.equals(key) && !FeatureRegistry.getBool(key))
+                FeatureRegistry.register(FeatureRegistry.Feature.bool("qa_late", "Late QA toggle", true));
+        });'''))
+    shutil.copyfile(ROOT / "tests/device/feature_adapter.cpp", copy / "app/src/main/cpp/module_features.cpp")
     run(copy / "gradlew", ":app:assembleRelease", cwd=copy)
     release = copy / "app/build/outputs/apk/release/app-release.apk"
     run(sys.executable, ROOT / "tools/package-lspatch.py", "--module", release,

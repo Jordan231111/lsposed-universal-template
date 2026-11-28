@@ -57,6 +57,9 @@ def configure(args: argparse.Namespace) -> str:
     targets = normalized_targets(args.target)
     if args.native_lib is not None and not NATIVE_LIB_RE.fullmatch(args.native_lib):
         raise ValueError("Invalid --native-lib: use lowercase letters, digits and underscores")
+    if args.native_lib in {"android", "dl", "log", "shadowhook", "shadowhook_nothing",
+                           "all", "clean", "help", "install", "edit_cache", "rebuild_cache"}:
+        raise ValueError("--native-lib conflicts with a native dependency or CMake build target")
 
     gradle = ROOT / "app/build.gradle.kts"
     gradle_text = gradle.read_text(encoding="utf-8")
@@ -140,7 +143,10 @@ def configure(args: argparse.Namespace) -> str:
     cmake_text = cmake.read_text(encoding="utf-8")
     if not re.search(rf"add_library\(\s*{re.escape(old_native)}\s+SHARED", cmake_text):
         raise ValueError("CMake target and NATIVE_LIBRARY_NAME disagree; resolve this before configuring")
-    plan(cmake, re.sub(rf"\b{re.escape(old_native)}\b(?!\.cpp)", native, cmake_text))
+    # Preserve command names and the implementation filename while updating target references,
+    # including properties, dependency lists and generator expressions in customized projects.
+    target_reference = rf"\b{re.escape(old_native)}\b(?!\.cpp\b|\s*\()"
+    plan(cmake, re.sub(target_reference, native, cmake_text))
 
     plan(metadata / "scope.list", "\n".join(targets) + "\n")
     text = edits[prop]

@@ -12,6 +12,7 @@ namespace native_utils {
  * Called from template_native.cpp's JNI_OnLoad. Returns true on success.
  */
 bool register_natives(JNIEnv *env);
+std::string copy_utf_chars(JNIEnv *env, jstring value);
 
 struct MemoryRange {
     uintptr_t begin{0}, end{0};

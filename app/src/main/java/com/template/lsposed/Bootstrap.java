@@ -32,12 +32,19 @@ public final class Bootstrap {
                 ? context.getApplicationContext() : context;
 
         FeatureRegistry.initialize(app);
+        try {
+            ModuleFeatures.onApplicationReady(app);
+        } catch (Throwable failure) {
+            FeatureState.setLastMessage("Application adapter failed: " + failure.getClass().getSimpleName());
+            if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Application adapter failed", failure);
+        }
 
         // Mirror the enable/native toggles into the native worker so users can flip them live.
         FeatureRegistry.addListener(key -> {
             if (FeatureRegistry.KEY_ENABLED.equals(key) || FeatureRegistry.KEY_NATIVE_HOOKS.equals(key)) {
                 maybeStartNative(app);
             }
+            NativeBridge.updateSettings();
         });
 
         maybeStartNative(app);
@@ -81,7 +88,6 @@ public final class Bootstrap {
 
     private static synchronized void maybeStartNative(Context app) {
         if (nativeStarted) return;
-        if (!FeatureRegistry.getBool(FeatureRegistry.KEY_ENABLED)) return;
         if (!FeatureRegistry.getBool(FeatureRegistry.KEY_NATIVE_HOOKS)) return;
         nativeStarted = true;
         Thread worker = new Thread(

@@ -3,6 +3,12 @@
 The maintained implementation is `app/src/main/cpp/il2cpp_runtime.{h,cpp}`. The former copy/paste
 bridge and RVA fallback examples have been removed. The module is engine-neutral by default.
 
+Optional `start_observer` ready/retirement callbacks connect an adapter to the engine lifetime.
+The default integration wakes the feature runtime after readiness and invalidates it on retirement.
+Enum reads use `read_enum<T>` with the exact integral representation. The enum metadata exports
+are optional, so their absence affects that capability independently.
+See [feature integration](FEATURE_ADAPTERS.md) for live settings and dependencies.
+
 ## Initialization and lifetime
 
 Opt in with `TemplateConfig.ENABLE_IL2CPP_RUNTIME=true`. Configure the actual library name through

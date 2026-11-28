@@ -21,6 +21,7 @@ struct Klass {
     Type type;
     Klass* parent{};
     bool value{}, initialized{}, initializer_throws{};
+    Type* enum_underlying{};
     std::vector<Klass*> nested;
     std::vector<Method*> methods;
     std::vector<Field*> fields;
@@ -167,6 +168,10 @@ public:
     }
     std::uintptr_t lookup(const char* name) {
         if (missing_export == name) return 0;
+        if (std::strcmp(name, "il2cpp_class_is_enum") == 0)
+            return reinterpret_cast<std::uintptr_t>(api.class_is_enum);
+        if (std::strcmp(name, "il2cpp_class_enum_basetype") == 0)
+            return reinterpret_cast<std::uintptr_t>(api.class_enum_basetype);
 #define FIXTURE_LOOKUP(ret, member, args) if (std::strcmp(name, "il2cpp_" #member) == 0) return reinterpret_cast<std::uintptr_t>(api.member);
         TEMPLATE_IL2CPP_APIS(FIXTURE_LOOKUP)
 #undef FIXTURE_LOOKUP
@@ -178,6 +183,8 @@ public:
             [](void* data, std::uintptr_t address) {
                 auto& self = *static_cast<Fake*>(data);
                 if (!address) return false;
+                if (address == reinterpret_cast<std::uintptr_t>(self.api.class_is_enum) ||
+                        address == reinterpret_cast<std::uintptr_t>(self.api.class_enum_basetype)) return true;
                 if (std::find(self.code.begin(), self.code.end(), address) != self.code.end()) return true;
 #define FIXTURE_EXEC(ret, name, args) if (address == reinterpret_cast<std::uintptr_t>(self.api.name)) return true;
                 TEMPLATE_IL2CPP_APIS(FIXTURE_EXEC)
@@ -198,6 +205,8 @@ public:
         };
     }
     void bind_api() {
+        api.class_is_enum = [](void* value) { return static_cast<Klass*>(value)->enum_underlying != nullptr; };
+        api.class_enum_basetype = [](void* value) -> const void* { return static_cast<Klass*>(value)->enum_underlying; };
         api.domain_get = []() -> void* { ++current->metadata_calls; return current; };
         api.domain_get_assemblies = [](void*, std::size_t* count) -> const void** {
             auto& f = *current; f.visible.clear();

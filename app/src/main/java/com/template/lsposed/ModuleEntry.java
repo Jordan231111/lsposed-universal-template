@@ -60,6 +60,12 @@ public final class ModuleEntry extends XposedModule {
                     + " dataDir=" + param.getApplicationInfo().dataDir);
         }
 
+        try {
+            ModuleFeatures.onPackageLoaded(this, param);
+        } catch (Throwable failure) {
+            FeatureState.setLastMessage("Package adapter failed: " + failure.getClass().getSimpleName());
+            if (TemplateConfig.VERBOSE_LOGS) log(Log.ERROR, TemplateConfig.LOG_TAG, "Package adapter failed", failure);
+        }
         installApplicationAttachHook();
     }
 

@@ -66,12 +66,19 @@ python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
   --fixture artifacts/owned-qa/fixture.json
 ```
 
-The builder creates a random package identity, an owned Java host plus a configuration split, and
-an isolated configured module copy with an additional integer control. The test-signing option
+The builder creates a random package identity, an owned ARM64 native/Java host plus a configuration
+split, and an isolated configured module copy. Its native adapter hooks the host's exported test
+function through the normal feature runtime. The test-signing option
 generates and discards a key for this run. Omit it to verify a configured distribution identity.
 The fixture uses the delivery packager and checks its final embedded bytes. The UI checker reads
-the visible settings after a cold restart using ordinary ADB. It also exercises exact entry,
+the visible settings after a cold restart using ordinary ADB. It also verifies live native settings,
+dependency gating, original-function restoration, exact entry,
 late registration, host removal of the bubble, activity recreation, rotation and resume.
+
+The native feature suite covers failed installation/removal, dependency resource retention,
+retirement, rapid coalesced updates and graphs spanning several atomic gate words.
+The IL2CPP fixture also checks that metadata failure removes the temporary invocation probe
+and that readiness/retirement callbacks fire for the expected lifetimes.
 
 To check a long menu, register enough features to fill several screens. Scroll midway down
 the list and resize the window until the column count changes. The first visible feature

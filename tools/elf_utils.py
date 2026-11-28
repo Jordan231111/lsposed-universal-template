@@ -6,6 +6,7 @@ Only ordinary .rela.dyn R_AARCH64_RELATIVE relocations are decoded (not RELR or 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import os
 from pathlib import Path
 import struct
@@ -74,7 +75,12 @@ class ElfImage:
         if not self.segments:
             raise ElfError("ELF contains no LOAD segments")
         self.segments.sort(key=lambda segment: segment.va)
-        self.relocations = self._relative_relocations()
+        section = self.sections.get(".rela.dyn")
+        if section is not None:
+            _, kind, _, _, offset, size, _, _, _, entsize = section
+            if kind != 4 or entsize != 24 or size % 24:
+                raise ElfError("Invalid ELF .rela.dyn layout")
+            self.check_span(offset, size)
 
     def check_span(self, offset: int, size: int) -> None:
         if offset < 0 or size < 0 or offset + size > len(self.data):
@@ -113,14 +119,12 @@ class ElfImage:
         value = self.span(segment.offset + va - segment.va, size).split(b"\0", 1)[0]
         return value.decode("utf-8", errors="replace")
 
-    def _relative_relocations(self):
+    @cached_property
+    def relocations(self):
         section = self.sections.get(".rela.dyn")
         if section is None:
             return {}
-        _, kind, _, _, offset, size, _, _, _, entsize = section
-        if kind != 4 or entsize != 24 or size % 24:
-            raise ElfError("Invalid ELF .rela.dyn layout")
-        self.check_span(offset, size)
+        offset, size = section[4:6]
         return {va: addend for va, info, addend in struct.iter_unpack("<QQq", memoryview(self.data)[offset:offset + size])
                 if info & 0xFFFFFFFF == 1027}
 
@@ -171,12 +175,29 @@ class ElfImage:
                         hits.append(pc)
                         break
                     # Conservative window: do not carry the page through a register overwrite or branch.
-                    if (candidate & 31 == register or candidate & 0x7C000000 == 0x14000000
-                            or candidate & 0xFE000000 == 0xD6000000
-                            or candidate & 0x7E000000 in (0x34000000, 0x36000000)
-                            or candidate & 0xFF000010 == 0x54000000):
+                    if ends_page_reference(candidate, register):
                         break
         return hits
+
+
+def ends_page_reference(word: int, register: int) -> bool:
+    if (word & 0x7C000000 == 0x14000000 or word & 0xFE000000 == 0xD6000000
+            or word & 0x7E000000 in (0x34000000, 0x36000000)
+            or word & 0xFF000010 == 0x54000000):
+        return True
+    vector = bool(word & 0x04000000)
+    base = (word >> 5) & 31
+    if word & 0x3A000000 == 0x28000000:
+        return (bool(word & 0x00800000) and base == register
+                or not vector and bool(word & 0x00400000)
+                and (word & 31 == register or (word >> 10) & 31 == register))
+    unsigned_offset = word & 0x3B000000 == 0x39000000
+    unscaled = word & 0x3B200000 == 0x38000000
+    if unsigned_offset or unscaled:
+        if unscaled and word & 0x400 and base == register:
+            return True
+        return not vector and ((word >> 22) & 3) != 0 and word & 31 == register
+    return word & 31 == register
 
 
 def is_prologue(word: int) -> bool:

@@ -101,6 +101,18 @@ def main():
     def start():
         adb("shell", "am", "start", "-W", "-n", host + "/" + fixture["activity"])
 
+    def native_value(expected):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            click("Check native feature")
+            if find(tree(), "Native fixture value " + str(expected), optional=True) is not None:
+                return
+        open_panel()
+        click("Status")
+        diagnostics = [node.get("text") for node in tree().iter("node")
+                       if node.get("package") == host and node.get("text")]
+        raise AssertionError(("Native adapter did not produce " + str(expected), diagnostics))
+
     def wait_for_orientation(landscape):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -145,16 +157,22 @@ def main():
         click("Increase QA fraction")
         locate("QA fraction: 1.125")
         checks.append("step buttons visit the slider tick adjacent to a partial final interval")
+        click("X"); native_value(108); open_panel()
+        tap(switch("QA prerequisite")); click("X"); native_value(20); open_panel()
+        tap(switch("QA prerequisite")); click("X"); native_value(108); open_panel()
+        checks.append("live JNI settings drive an owned native hook and prerequisite removal restores its original")
         tap(switch("Module enabled"))
         assert switch("Module enabled").get("text") == "OFF"
         assert switch("Late QA toggle").get("text") == "ON"
         checks.append("late feature registration updates the open menu")
         checks.append("independent numeric controls, exact input, integer normalization and bool persistence")
         click("X")
+        native_value(20)
         adb("shell", "am", "force-stop", host); start(); open_panel()
         locate("Example multiplier: 5.4"); locate("QA integer: 8.0")
         assert switch("Module enabled").get("text") == "OFF"
         tap(switch("Module enabled")); click("X")
+        native_value(108)
         checks.append("cold restart restores all feature values")
         for action in ("RECREATE ACTIVITY", "PORTRAIT", "LANDSCAPE"):
             click(action)

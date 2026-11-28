@@ -61,7 +61,8 @@ bias; `strings -t x` reports file offsets and must be converted with `deep.py va
 | `rela.py xref 0x<function-va>` | RELATIVE relocation slots whose addend matches the address |
 | `rela.py slot 0x<slot-va> [count]` / `rela.py read 0x<slot-va>` | Multiple/single RELATIVE relocation entries |
 
-The tools share `elf_utils.py`; file-backed bounds are checked for the entire read. Counts must
+The tools share `elf_utils.py`; file-backed bounds are checked for the entire read. Relocation
+layout validation is eager. Its index is built only when a command uses it. Counts must
 be 1–4096. Relocation commands do not decode RELR, Android packed or symbol-based relocations.
 An absent RELATIVE entry is reported explicitly and does not prove that the runtime pointer is zero.
 Xrefs/prologues are heuristics: verify candidates against disassembly and the target ABI.

@@ -28,8 +28,8 @@ class Il2CppTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-for case in ("missing_api", "readiness", "late_assembly", "assembly_nested", "threads",
-             "signatures", "inheritance", "primitive_fields", "reference_fields",
+for case in ("missing_api", "readiness", "failed_rebind", "retired_during_bind", "late_assembly", "assembly_nested", "threads",
+             "signatures", "inheritance", "primitive_fields", "reference_fields", "enum_fields",
              "static_initializer", "invocation", "roots", "lifetime", "calibration",
              "calibration_failures", "native_abi"):
     setattr(Il2CppTests, "test_" + case, lambda self, case=case: self.run_case(case))

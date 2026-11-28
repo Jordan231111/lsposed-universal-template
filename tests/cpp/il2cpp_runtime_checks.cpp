@@ -1,6 +1,7 @@
 #include "il2cpp_fixture.h"
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 
 using il2cpp::Runtime;
 static void check(bool condition, const char* reason) {
@@ -24,6 +25,30 @@ int main(int argc, char** argv) {
         return 0;
     }
     require(runtime.bind(f.environment()));
+    if (test == "failed_rebind") {
+        f.missing_export = "il2cpp_runtime_invoke";
+        check(!runtime.bind(f.environment()), "A replacement binding with a missing API must fail");
+        runtime.confirm_initialized();
+        check(!runtime.ready() && !f.metadata_calls, "A failed replacement cannot publish old exports");
+        return 0;
+    }
+    if (test == "retired_during_bind") {
+        auto environment = f.environment();
+        environment.context = &runtime;
+        environment.export_address = [](void* context, const char* name) {
+            if (std::strcmp(name, "il2cpp_thread_attach") == 0)
+                static_cast<Runtime*>(context)->invalidate();
+            return fixture::Fake::current->lookup(name);
+        };
+        environment.executable = [](void*, std::uintptr_t address) { return address != 0; };
+        check(!runtime.bind(environment), "Retirement during export lookup must cancel the binding");
+        runtime.confirm_initialized();
+        check(!runtime.ready() && !f.metadata_calls, "A cancelled binding cannot accept readiness");
+        require(runtime.bind(f.environment()));
+        runtime.confirm_initialized();
+        check(runtime.ready(), "A fresh binding must still work");
+        return 0;
+    }
     if (test == "readiness") {
         check(!runtime.find_class("Game", "Example", "Player"), "Mapping/export binding is not readiness");
         check(!f.metadata_calls, "No metadata calls before initialization evidence");
@@ -41,7 +66,34 @@ int main(int argc, char** argv) {
         return 0;
     }
     auto player = require(runtime.find_class("Game", "Example", "Player"));
-    if (test == "assembly_nested") {
+    if (test == "enum_fields") {
+        auto* affiliation = f.klass(1, "Example", "Affiliation", 0x11, true);
+        affiliation->enum_underlying = &f.int32->type;
+        auto* raw = f.field(f.player, "Affiliation", affiliation, 0, 4);
+        f.set(f.instance, raw, std::int32_t{-2});
+        auto field = require(runtime.find_field(player, "Affiliation", "Example.Affiliation", false));
+        check(require(runtime.read_enum<std::int32_t>(field, f.instance)) == -2, "Signed enum value lost");
+        check(!runtime.read_enum<std::uint32_t>(field, f.instance), "Enum signedness mismatch accepted");
+        check(!runtime.read_enum<std::int64_t>(field, f.instance), "Enum width mismatch accepted");
+        affiliation->enum_underlying = nullptr;
+        check(!runtime.read_enum<std::int32_t>(field, f.instance), "Ordinary struct treated as enum");
+        runtime.invalidate();
+        f.missing_export = "il2cpp_class_is_enum";
+        require(runtime.bind(f.environment())); runtime.confirm_initialized();
+        auto fresh = require(runtime.find_class("Game", "Example", "Player"));
+        auto count = require(runtime.find_field(fresh, "Count", "System.Int64", false));
+        check(require(runtime.read<std::int64_t>(count, f.instance)) > 0, "Optional API disabled primitive access");
+        field = require(runtime.find_field(fresh, "Affiliation", "Example.Affiliation", false));
+        check(!runtime.read_enum<std::int32_t>(field, f.instance), "Missing enum capability was ignored");
+        runtime.invalidate();
+        auto reduced = f.environment();
+        reduced.export_address = [](void* context, const char* name) {
+            if (std::strcmp(name, "il2cpp_class_is_enum") == 0) throw std::out_of_range("Optional API");
+            return static_cast<fixture::Fake*>(context)->lookup(name);
+        };
+        require(runtime.bind(reduced)); runtime.confirm_initialized();
+        check(runtime.ready(), "A legacy resolver rejecting optional exports lost existing capabilities");
+    } else if (test == "assembly_nested") {
         f.klass(0, "Example", "Player", 0x12);
         check(!runtime.find_class(nullptr, "Example", "Player"), "Cross-assembly ambiguity must be rejected");
         check(require(runtime.find_class("Game.dll", "Example", "Player")).handle == f.player, "Assembly identity must disambiguate");

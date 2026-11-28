@@ -27,7 +27,7 @@ class JavaContractTests(unittest.TestCase):
         cls.gesture_checks = namespace + ".ui.OverlayGestureChecks"
         sources.append(main / "ui/OverlayDrag.java")
         sources.extend(main / (name + ".java") for name in (
-            "ModuleEntry", "FeatureRegistry", "FeatureState", "TemplateConfig"))
+            "ModuleEntry", "ModuleFeatures", "FeatureRegistry", "FeatureState", "TemplateConfig"))
         sources.append(main / "engine/EngineDetector.java")
         result = subprocess.run(["javac", "--release", "17", "-d", str(cls.classes),
                                  *map(str, sources)], capture_output=True, text=True)
@@ -45,7 +45,7 @@ class JavaContractTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-for case in ("hook_retry", "hook_once", "nan_write", "infinite_write",
+for case in ("hook_retry", "hook_once", "native_snapshot", "nan_write", "infinite_write",
              "malformed_bool", "nan_load", "precision_roundtrip", "bounded_load", "finite_clamp",
              "integer_steps", "atomic_parse", "late_registration", "narrowed_bounds", "preview_commit", "late_context",
              "process_scope", "engine_java", "engine_native", "engine_javascript", "engine_react", "engine_unity_split",

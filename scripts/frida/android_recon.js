@@ -32,9 +32,9 @@ globalThis.recon = (() => {
         type: e.type, name: e.name, address: e.address.toString()
       }));
     },
-    classes(pattern, limit = 100) {
+    async classes(pattern, limit = 100) {
       if (typeof Java === 'undefined' || !Java.available)
-        return Promise.reject(Error('Java bridge unavailable; use the Frida CLI or bundle frida-java-bridge'));
+        throw Error('Java bridge unavailable; use the Frida CLI or bundle frida-java-bridge');
       const regex = new RegExp(pattern, 'i');
       const cap = Math.max(1, Math.min(1000, Math.trunc(Number(limit)) || 100));
       return new Promise((resolve, reject) => Java.perform(() => {

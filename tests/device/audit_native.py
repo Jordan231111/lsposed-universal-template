@@ -53,6 +53,7 @@ def main():
             library_source = ROOT / "tests/device/late_library.cpp"
             probe_source = ROOT / "tests/device/native_probe.cpp"
             extra_sources = []
+            probe_ldflags = []
             if args.il2cpp_observer:
                 common += ["-I", str(ROOT / "tests/cpp")]
                 library_source = work / "fake_exports.cpp"
@@ -65,14 +66,16 @@ def main():
                     guard = 'if (!a0) return nullptr;' if name == "runtime_invoke" else ""
                     code += f'extern "C" {returns} il2cpp_{name}({named}) {{ {guard} return fake.api.{name}({forwarded}); }}\n'
                 code += 'extern "C" void il2cpp_shutdown() {}\n'
+                code += 'extern "C" void fixture_disable_attachment() { fake.fail_attach = true; }\n'
                 library_source.write_text(code)
                 probe_source = ROOT / "tests/device/il2cpp_observer_probe.cpp"
                 extra_sources = [str(ROOT / "app/src/main/cpp/il2cpp_runtime.cpp"), str(ROOT / "app/src/main/cpp/il2cpp_observer.cpp")]
+                probe_ldflags = ["-Wl,--wrap=shadowhook_unhook"]
             subprocess.run(common + ["-shared", "-fPIC", str(library_source),
                                      "-o", str(work / "libtemplate_late.so")], check=True, capture_output=True)
             subprocess.run(common + [str(probe_source), *extra_sources,
                             str(ROOT / "app/src/main/cpp/library_observer.cpp"), str(ROOT / "app/src/main/cpp/native_utils.cpp"),
-                            "-L", str(work), "-lshadowhook", "-llog", "-ldl", "-o", str(work / "native-probe")],
+                            *probe_ldflags, "-L", str(work), "-lshadowhook", "-llog", "-ldl", "-o", str(work / "native-probe")],
                            check=True, capture_output=True)
             adb("shell", "mkdir", remote)
             remote_created = True

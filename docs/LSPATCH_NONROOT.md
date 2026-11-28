@@ -41,6 +41,8 @@ The tool then:
 Passwords are passed through the environment to a short-lived Java launcher/signing tools, not
 placed in the patcher's command line or generated source. Temporary staging inputs are deleted.
 The optional receipt records original-base, module and bundle hashes, identities, signer, patcher and alignment.
+It is staged before bundle publication and replaced atomically as a separate file. Consumers can
+compare its bundle digest with the selected archive.
 
 The `.apks` is an SAI ZIP bundle containing only the patched target base/splits. It is **not** a
 bundletool APK set. Do not add the standalone module APK at archive top level; it is embedded

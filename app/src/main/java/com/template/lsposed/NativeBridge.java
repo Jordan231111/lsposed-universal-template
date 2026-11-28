@@ -15,9 +15,10 @@ import java.util.Locale;
  */
 public final class NativeBridge {
     private static boolean libraryLoadTried;
-    private static boolean libraryLoaded;
+    private static volatile boolean libraryLoaded;
     private static boolean shadowHookInitTried;
     private static int shadowHookErrno = Integer.MIN_VALUE;
+    private static final Object SETTINGS_LOCK = new Object();
 
     private NativeBridge() {}
 
@@ -73,7 +74,7 @@ public final class NativeBridge {
         return libraryLoaded;
     }
 
-    public static synchronized int installNativeHooks(Context context, String packageName) {
+    public static int installNativeHooks(Context context, String packageName) {
         FeatureState.bumpNativeInstallAttempts();
         if (!TemplateConfig.ENABLE_NATIVE_SHADOWHOOK) return -10;
         if (context == null || !TemplateConfig.shouldHook(context.getPackageName())) return -14;
@@ -91,6 +92,7 @@ public final class NativeBridge {
             return -12;
         }
         try {
+            if (!updateSettings()) return -22;
             String dataDir = context != null && context.getApplicationInfo() != null
                     ? context.getApplicationInfo().dataDir : "";
             int result = nativeInstallHooks(packageName != null ? packageName : "", dataDir,
@@ -115,9 +117,26 @@ public final class NativeBridge {
         }
     }
 
+    public static boolean updateSettings() {
+        if (!libraryLoaded) return false;
+        synchronized (SETTINGS_LOCK) {
+            try {
+                FeatureRegistry.NativeSnapshot snapshot = FeatureRegistry.nativeSnapshot();
+                if (!nativeUpdateSettings(snapshot.enabled, snapshot.keys, snapshot.values))
+                    throw new IllegalStateException("Native settings rejected");
+                return true;
+            } catch (Throwable failure) {
+                FeatureState.setLastMessage("Native settings failed: " + failure.getClass().getSimpleName());
+                if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Native settings failed", failure);
+                return false;
+            }
+        }
+    }
+
     // Registered in C++ via JNI_OnLoad / RegisterNatives. Do not rename without updating the
     // method table in app/src/main/cpp/template_native.cpp.
     private static native int nativeInstallHooks(String packageName, String dataDir,
                                                 boolean il2cppEnabled, String il2cppLibrary);
     private static native String nativeGetShadowHookRecords();
+    private static native boolean nativeUpdateSettings(boolean enabled, String[] keys, double[] values);
 }

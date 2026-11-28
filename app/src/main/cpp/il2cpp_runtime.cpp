@@ -8,6 +8,8 @@
 namespace il2cpp {
 namespace {
 constexpr std::uint32_t Static = 0x10, Readonly = 0x20, Literal = 0x40, Abstract = 0x400;
+constexpr std::uint64_t ReadyBit = 1, BoundBit = 2, PhaseMask = ReadyBit | BoundBit;
+std::uint64_t next_lifetime(std::uint64_t current) { return (current | PhaseMask) + 1; }
 template<class T> Result<T> failure(const std::string& message) { return {T{}, message}; }
 std::string image_key(const char* value) {
     std::string name = value ? value : "";
@@ -15,7 +17,7 @@ std::string image_key(const char* value) {
     return name;
 }
 bool alive(const std::shared_ptr<State>& state, std::uint64_t generation) {
-    return state && (generation & 1) && state->lifecycle.load(std::memory_order_acquire) == generation;
+    return state && (generation & ReadyBit) && state->lifecycle.load(std::memory_order_acquire) == generation;
 }
 bool reference_type(const Api& api, const void* type) {
     if (!type || api.type_is_byref(type)) return false;
@@ -78,36 +80,52 @@ void Root::reset() {
 }
 
 Result<bool> Runtime::bind(Environment environment) {
-    if (ready()) return failure<bool>("Invalidate the previous runtime before rebinding");
+    std::lock_guard lock(bind_mutex_);
+    auto current = state_->lifecycle.load(std::memory_order_acquire);
+    if (current & ReadyBit) return failure<bool>("Invalidate the previous runtime before rebinding");
+    // Supersede any unconfirmed binding before a resolver can fail or observe shutdown.
+    auto binding = next_lifetime(current);
+    if (!state_->lifecycle.compare_exchange_strong(current, binding))
+        return failure<bool>("Runtime lifetime changed before binding");
     if (!environment.export_address || !environment.executable)
         return failure<bool>("Export resolver and executable-address validator are required");
     Api candidate;
 #define TEMPLATE_IL2CPP_BIND(ret, name, args) do { \
     auto address = environment.export_address(environment.context, "il2cpp_" #name); \
+    if (state_->lifecycle.load(std::memory_order_acquire) != binding) \
+        return failure<bool>("Runtime retired during binding"); \
     if (!address || !environment.executable(environment.context, address)) \
         return failure<bool>("Missing or non-executable API: il2cpp_" #name); \
     candidate.name = reinterpret_cast<decltype(candidate.name)>(address); \
 } while (false);
     TEMPLATE_IL2CPP_APIS(TEMPLATE_IL2CPP_BIND)
 #undef TEMPLATE_IL2CPP_BIND
-    invalidate();
-    bound_lifecycle_ = state_->lifecycle.load(std::memory_order_acquire);
+    try {
+        auto enum_check = environment.export_address(environment.context, "il2cpp_class_is_enum");
+        auto enum_type = environment.export_address(environment.context, "il2cpp_class_enum_basetype");
+        if (enum_check && enum_type && environment.executable(environment.context, enum_check) &&
+                environment.executable(environment.context, enum_type)) {
+            candidate.class_is_enum = reinterpret_cast<decltype(candidate.class_is_enum)>(enum_check);
+            candidate.class_enum_basetype = reinterpret_cast<decltype(candidate.class_enum_basetype)>(enum_type);
+        }
+    } catch (...) { /* Custom resolvers may reject optional exports they do not implement. */ }
     state_->api = candidate;
     state_->environment = environment;
+    if (!state_->lifecycle.compare_exchange_strong(binding, binding | BoundBit, std::memory_order_release))
+        return failure<bool>("Runtime retired during binding");
     return {true, {}};
 }
 void Runtime::confirm_initialized() {
-    auto expected = bound_lifecycle_;
-    if (state_->api.runtime_invoke && expected)
-        state_->lifecycle.compare_exchange_strong(expected, bound_lifecycle_ | 1,
-                std::memory_order_release, std::memory_order_relaxed);
+    auto current = state_->lifecycle.load(std::memory_order_acquire);
+    if ((current & PhaseMask) == BoundBit)
+        state_->lifecycle.compare_exchange_strong(current, current | ReadyBit, std::memory_order_acq_rel);
 }
 void Runtime::invalidate() {
     auto current = state_->lifecycle.load(std::memory_order_acquire);
-    while (!state_->lifecycle.compare_exchange_weak(current, (current | 1) + 1,
+    while (!state_->lifecycle.compare_exchange_weak(current, next_lifetime(current),
             std::memory_order_acq_rel, std::memory_order_acquire)) {}
 }
-bool Runtime::ready() const { return (state_->lifecycle.load(std::memory_order_acquire) & 1) != 0; }
+bool Runtime::ready() const { return (state_->lifecycle.load(std::memory_order_acquire) & ReadyBit) != 0; }
 bool Runtime::valid(Class value) const {
     return value.handle && value.state == state_ && alive(state_, value.generation);
 }
@@ -170,7 +188,7 @@ Result<Class> Runtime::find_class(const char* assembly, const char* namesp, cons
     }
     // A miss is never cached: assemblies/classes may become available later.
     if (!found) return failure<Class>("Class not currently available: " + name);
-    return {{found, state_, state_->lifecycle.load()}, {}};
+    return {{found, state_, thread.generation_}, {}};
 }
 
 Result<Method> Runtime::find_method(Class owner, const char* name, const char* returns,
@@ -289,12 +307,19 @@ Result<bool> Runtime::check_field(Field field, void* receiver, bool write) const
     return {true, {}};
 }
 
-Result<bool> Runtime::field_value(Field field, void* receiver, void* storage, int kind, bool write) const {
+Result<bool> Runtime::field_value(Field field, void* receiver, void* storage, int kind, bool write, bool enumeration) const {
     auto thread = attach();
     if (!thread) return failure<bool>("Runtime/thread is not ready");
     auto checked = check_field(field, receiver, write);
     if (!checked) return checked;
-    if (!storage || !field.type || api().type_is_byref(field.type) || api().type_get_type(field.type) != kind)
+    const void* type = field.type;
+    if (enumeration) {
+        if (!api().class_is_enum || !api().class_enum_basetype)
+            return failure<bool>("Enum metadata APIs are unavailable");
+        void* klass = type ? api().class_from_type(type) : nullptr;
+        type = klass && api().class_is_enum(klass) ? api().class_enum_basetype(klass) : nullptr;
+    }
+    if (!storage || !type || api().type_is_byref(type) || api().type_get_type(type) != kind)
         return failure<bool>("Primitive field ABI mismatch");
     if (field.is_static) {
         if (write) api().field_static_set_value(field.handle, storage);
@@ -334,8 +359,10 @@ Result<bool> Runtime::write_object(Field field, void* receiver, void* value) con
 
 Result<Class> Runtime::class_of(const Root& object) const {
     auto thread = attach();
-    if (!thread || object.state_ != state_ || !object.get()) return failure<Class>("Object belongs to no active runtime");
-    return {{api().object_get_class(object.get()), state_, state_->lifecycle.load()}, {}};
+    void* value = thread && object.state_ == state_ ? object.get() : nullptr;
+    void* klass = value ? api().object_get_class(value) : nullptr;
+    if (!klass) return failure<Class>("Object belongs to no active runtime");
+    return {{klass, state_, object.generation_}, {}};
 }
 
 Result<Root> Runtime::string(const char* utf8) const {
@@ -360,8 +387,8 @@ Result<std::u16string> Runtime::string_value(const Root& string) const {
 
 Result<bool> Runtime::unbox_value(const Root& object, void* storage, std::size_t size, int kind) const {
     auto thread = attach();
-    void* value = object.get();
-    if (!thread || object.state_ != state_ || !value || !storage) return failure<bool>("No boxed value available");
+    void* value = thread && object.state_ == state_ ? object.get() : nullptr;
+    if (!value || !storage) return failure<bool>("No boxed value available");
     void* klass = api().object_get_class(value);
     const void* type = klass ? api().class_get_type(klass) : nullptr;
     if (!type || !api().class_is_valuetype(klass) || api().type_get_type(type) != kind)
@@ -379,7 +406,7 @@ Result<PointerLayout> Runtime::calibrate_method_pointer() const {
     if (!thread || !env.read_pointer) return failure<PointerLayout>("Native pointer calibration unavailable");
     const void* corlib = api().get_corlib();
     Class module{corlib ? api().class_from_name(corlib, "System.Reflection", "Module") : nullptr,
-                 state_, state_->lifecycle.load()};
+                 state_, thread.generation_};
     auto initialized = initialize_class(module);
     if (!initialized) return failure<PointerLayout>(initialized.error);
     Slots slots;

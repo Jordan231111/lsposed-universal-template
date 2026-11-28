@@ -109,6 +109,40 @@ class ConfigureTests(unittest.TestCase):
         self.assertIn('NATIVE_LIBRARY_NAME = "second_native";', config)
         self.assertIn("template_native.cpp", cmake)
 
+    def test_native_target_named_project_can_be_renamed_again(self):
+        self.assertEqual(self.configure("--native-lib", "project").returncode, 0)
+        self.assertEqual(self.configure("--native-lib", "my_runtime").returncode, 0)
+        cmake = (self.root / "app/src/main/cpp/CMakeLists.txt").read_text()
+        self.assertIn("project(my_runtime LANGUAGES C CXX)", cmake)
+        self.assertIn("add_library(my_runtime SHARED", cmake)
+
+    def test_custom_cmake_target_references_survive_rename(self):
+        self.assertEqual(self.configure("--native-lib", "project").returncode, 0)
+        cmake = self.root / "app/src/main/cpp/CMakeLists.txt"
+        cmake.write_text(cmake.read_text() + '''
+set_target_properties(project PROPERTIES OUTPUT_NAME project)
+set_property(TARGET project PROPERTY POSITION_INDEPENDENT_CODE ON)
+get_target_property(target_type project TYPE)
+add_custom_target(copy_native DEPENDS project)
+set(native_path "$<TARGET_FILE:project>")
+''')
+        self.assertEqual(self.configure("--native-lib", "my_runtime").returncode, 0)
+        text = cmake.read_text()
+        self.assertIn("project(my_runtime LANGUAGES C CXX)", text)
+        self.assertIn("set_target_properties(my_runtime PROPERTIES OUTPUT_NAME my_runtime)", text)
+        self.assertIn("set_property(TARGET my_runtime PROPERTY", text)
+        self.assertIn("get_target_property(target_type my_runtime TYPE)", text)
+        self.assertIn("DEPENDS my_runtime)", text)
+        self.assertIn("$<TARGET_FILE:my_runtime>", text)
+
+    def test_linked_library_names_rejected_before_edits(self):
+        before = snapshot(self.root)
+        for name in ("log", "android", "dl", "shadowhook", "shadowhook_nothing", "all", "clean",
+                     "help", "install", "edit_cache", "rebuild_cache"):
+            with self.subTest(name=name):
+                self.assertNotEqual(self.configure("--native-lib", name).returncode, 0)
+                self.assertEqual(snapshot(self.root), before)
+
     def test_target_list_and_jni_names_are_consistent(self):
         result = self.configure("--target", "com.second.app,com.example.target", "--native-lib", "review_native")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -166,6 +200,17 @@ class ElfToolTests(unittest.TestCase):
         self.assertIn("adrp@0x8008", result.stdout)
         self.assertIn("func~0x8000", result.stdout)
 
+    def test_xrefs_distinguish_memory_sources_and_destinations(self):
+        original = self.elf.read_bytes()
+        for instruction, found in ((0xF9000020, True), (0xA90007E0, True),
+                                   (0xA94003E1, False), (0xF8008401, False)):
+            data = bytearray(original)
+            struct.pack_into("<III", data, 0x108, 0xD0000000, instruction, 0x91004000)
+            self.elf.write_bytes(data)
+            result = self.run_tool("find_str_xref.py", "0xA010")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual("adrp@0x8008" in result.stdout, found)
+
     def test_function_start_uses_va_to_file_mapping(self):
         result = self.run_tool("fstart.py", "0x8010")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -184,6 +229,14 @@ class ElfToolTests(unittest.TestCase):
         result = self.run_tool("rela.py", "xref", "0x8010")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("0 reloc", result.stdout)
+
+    def test_raw_read_still_rejects_malformed_relocation_metadata(self):
+        data = bytearray(self.elf.read_bytes())
+        struct.pack_into("<Q", data, 0x500 + 4 * 64 + 32, 25)
+        self.elf.write_bytes(data)
+        result = self.run_tool("deep.py", "off", "0x8000")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".rela.dyn layout", result.stderr)
 
     def test_incomplete_pointer_read_does_not_cross_into_bss(self):
         result = self.run_tool("deep.py", "u64", "0xA03F")

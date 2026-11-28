@@ -25,6 +25,9 @@ public:
     void* invocation_stub{};
     void* shutdown_stub{};
     bool started{};
+    Ready on_ready;
+    Retired on_retired;
+    std::atomic<bool> retirement_notified{false};
 
     bool executable(std::uintptr_t address) {
 #if defined(__arm__)
@@ -54,8 +57,10 @@ public:
                 return range.readable && range.contains(address, sizeof(*out));
             });
         };
-        if (!present()) ranges = native_utils::process_ranges();
-        if (!present()) return false;
+        if (!present()) {
+            ranges = native_utils::process_ranges();
+            if (!present()) return false;
+        }
         std::memcpy(out, reinterpret_cast<void*>(address), sizeof(*out));
         return true;
     }
@@ -68,11 +73,16 @@ public:
     }
     void retire() {
         runtime.invalidate();
+        notify_retirement();
         {
             std::lock_guard lock(mutex);
             phase.store(Phase::retired, std::memory_order_release);
         }
         changed.notify_one();
+    }
+    void notify_retirement() noexcept {
+        if (retirement_notified.exchange(true)) return;
+        try { if (on_retired) on_retired(); } catch (...) {}
     }
     void witness() {
         if (observed.load(std::memory_order_acquire)) return;
@@ -92,6 +102,7 @@ public:
         changed.notify_one();
         library.stop();
         runtime.invalidate();
+        notify_retirement();
         bool removed = true;
         for (void** stub : {&invocation_stub, &shutdown_stub}) {
             if (*stub && shadowhook_unhook(*stub) != 0) removed = false;
@@ -168,6 +179,13 @@ void Observer::loaded(const native_utils::ModuleInfo& image) {
             });
         }
         if (stopping.load() || library.retired() || phase.load() == Phase::retired) return;
+        // The first invocation is sufficient evidence. Metadata validation can fail or throw.
+        if (shadowhook_unhook(invocation_stub) != 0) {
+            runtime.invalidate();
+            fail("Readiness probe could not be removed");
+            return;
+        }
+        invocation_stub = nullptr;
         runtime.confirm_initialized();
         const bool metadata_valid = [&] {
             auto thread = runtime.attach();
@@ -180,23 +198,19 @@ void Observer::loaded(const native_utils::ModuleInfo& image) {
             fail("Managed invocation was observed, but public core metadata could not be validated");
             return;
         }
-        if (shadowhook_unhook(invocation_stub) != 0) {
-            runtime.invalidate();
-            fail("Readiness probe could not be removed");
-            return;
-        }
-        invocation_stub = nullptr;
         if (library.retired() || stopping.load() || phase.load() == Phase::retired) return;
         expected = Phase::invocation;
-        phase.compare_exchange_strong(expected, Phase::ready, std::memory_order_release);
+        if (phase.compare_exchange_strong(expected, Phase::ready, std::memory_order_release) && on_ready)
+            on_ready(runtime);
     } catch (...) {
         runtime.invalidate();
+        notify_retirement();
         fail("Native exception during IL2CPP observer setup");
     }
 }
 } // namespace
 
-bool start_observer(const std::string& name, std::string& error) {
+bool start_observer(const std::string& name, std::string& error, Ready ready, Retired retired) {
     std::lock_guard lock(control);
     auto& self = observer();
     if (self.started) {
@@ -214,6 +228,9 @@ bool start_observer(const std::string& name, std::string& error) {
         self.error.clear();
     }
     self.name = name;
+    self.on_ready = std::move(ready);
+    self.on_retired = std::move(retired);
+    self.retirement_notified.store(false);
     self.observed.store(false);
     self.stopping.store(false);
     self.phase.store(Phase::library);

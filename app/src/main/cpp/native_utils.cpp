@@ -11,6 +11,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <memory>
+#include <new>
 #include <string>
 #include <vector>
 #include <link.h>
@@ -30,6 +32,31 @@
 
 namespace native_utils {
 
+std::string copy_utf_chars(JNIEnv *env, jstring value) {
+    if (!value) return {};
+    auto release = [env, value](const char* text) { env->ReleaseStringUTFChars(value, text); };
+    std::unique_ptr<const char, decltype(release)> text(env->GetStringUTFChars(value, nullptr), release);
+    if (!text) throw std::bad_alloc(); // Stop JNI work and preserve any pending Java exception.
+    return std::string(text.get());
+}
+
+std::vector<MemoryRange> process_ranges() {
+    std::vector<MemoryRange> ranges;
+    std::unique_ptr<FILE, decltype(&std::fclose)> maps(std::fopen("/proc/self/maps", "r"), &std::fclose);
+    if (!maps) return ranges;
+    char line[1024];
+    while (std::fgets(line, sizeof(line), maps.get())) {
+        unsigned long start, end;
+        char perms[5];
+        if (std::sscanf(line, "%lx-%lx %4s", &start, &end, perms) == 3 && start < end) {
+            ranges.push_back({start, end, perms[0] == 'r', perms[1] == 'w', perms[2] == 'x'});
+        }
+        // A long pathname can span several chunks. Only the first contains a mapping header.
+        while (!std::strchr(line, '\n') && std::fgets(line, sizeof(line), maps.get())) {}
+    }
+    return ranges;
+}
+
 namespace {
 
 // Allocation/resolver failures must not unwind a C++ exception across the JVM's JNI boundary.
@@ -40,14 +67,6 @@ struct JniBoundary<Function> {
         try { return Function(env, cls, args...); }
         catch (...) { return Return{}; }
     }
-};
-
-struct Mapping {
-    uintptr_t start{0};
-    uintptr_t end{0};
-    uintptr_t offset{0};
-    char perms[5]{};
-    std::string path;
 };
 
 struct AdrpDecode {
@@ -63,9 +82,9 @@ AdrpDecode decode_adrp(uint32_t insn, uintptr_t pc) {
     int immhi = (insn >> 5) & 0x7FFFF;
     int64_t imm = (int64_t)((immhi << 2) | immlo);
     if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
-    out.target_page = (pc & ~0xFFFULL) + (imm << 12);
+    out.target_page = (pc & ~uintptr_t{0xFFF}) + imm * 4096;
     out.rd = insn & 0x1F;
-    out.valid = true;
+    out.valid = out.rd != 31;
     return out;
 }
 
@@ -92,9 +111,10 @@ bool is_adrp(uint32_t insn) {
     return (insn & 0x9F000000) == 0x90000000;
 }
 
-bool completes_page_ref(uint32_t insn, const AdrpDecode &adrp, uint32_t target_offset) {
+bool completes_page_ref(uint32_t insn, const AdrpDecode &adrp, uintptr_t target) {
     AddImmDecode add = decode_add_imm(insn);
-    if (add.valid && add.rn == adrp.rd && add.shift == 0 && add.imm12 == target_offset) {
+    if (add.valid && add.rn == adrp.rd &&
+            adrp.target_page + (uintptr_t(add.imm12) << (add.shift ? 12 : 0)) == target) {
         return true;
     }
 
@@ -102,77 +122,52 @@ bool completes_page_ref(uint32_t insn, const AdrpDecode &adrp, uint32_t target_o
     if ((insn & 0xFFC00000) == 0xB9400000) {
         uint32_t ldr_imm12 = (insn >> 10) & 0xFFF;
         int ldr_rn = (insn >> 5) & 0x1F;
-        if (ldr_rn == adrp.rd && ldr_imm12 * 4 == target_offset) return true;
+        if (ldr_rn == adrp.rd && adrp.target_page + ldr_imm12 * 4 == target) return true;
     }
 
     // LDR Xt, [Xn, #imm12*8]
     if ((insn & 0xFFC00000) == 0xF9400000) {
         uint32_t ldr_imm12 = (insn >> 10) & 0xFFF;
         int ldr_rn = (insn >> 5) & 0x1F;
-        if (ldr_rn == adrp.rd && ldr_imm12 * 8 == target_offset) return true;
+        if (ldr_rn == adrp.rd && adrp.target_page + ldr_imm12 * 8 == target) return true;
     }
 
     // LDRB Wt, [Xn, #imm12]
     if ((insn & 0xFFC00000) == 0x39400000) {
         uint32_t ldr_imm12 = (insn >> 10) & 0xFFF;
         int ldr_rn = (insn >> 5) & 0x1F;
-        if (ldr_rn == adrp.rd && ldr_imm12 == target_offset) return true;
+        if (ldr_rn == adrp.rd && adrp.target_page + ldr_imm12 == target) return true;
     }
 
     return false;
+}
+
+bool ends_page_reference(uint32_t insn, unsigned reg) {
+    if ((insn & 0x7C000000) == 0x14000000 || (insn & 0xFE000000) == 0xD6000000 ||
+            (insn & 0x7E000000) == 0x34000000 || (insn & 0x7E000000) == 0x36000000 ||
+            (insn & 0xFF000010) == 0x54000000) return true;
+    const bool vector = insn & 0x04000000;
+    const unsigned rn = (insn >> 5) & 31;
+    if ((insn & 0x3A000000) == 0x28000000) { // Load/store pair.
+        const bool writeback = insn & 0x00800000;
+        return (writeback && rn == reg) || (!vector && (insn & 0x00400000) &&
+                ((insn & 31) == reg || ((insn >> 10) & 31) == reg));
+    }
+    const bool unsigned_offset = (insn & 0x3B000000) == 0x39000000;
+    const bool unscaled = (insn & 0x3B200000) == 0x38000000;
+    if (unsigned_offset || unscaled) {
+        if (unscaled && (insn & 0x400) && rn == reg) return true;
+        const bool load = ((insn >> 22) & 3) != 0;
+        return !vector && load && (insn & 31) == reg;
+    }
+    // Unknown instructions conservatively invalidate a possible destination register.
+    return (insn & 31) == reg;
 }
 
 bool is_function_prologue(uint32_t insn) {
-    if ((insn & 0xFFC003E0) == 0xA9800000) return true;
-    if ((insn & 0xFF0003E0) == 0xA9000000) return true;
-    if (insn == 0xD503233F) return true;
-    if ((insn & 0xFFC003FF) == 0xA98003FD) return true;
-    if ((insn & 0xFF0003FF) == 0xA90003FD) return true;
-    if ((insn & 0x7F000000) == 0x51000000) {
-        int rd = insn & 0x1F;
-        if (rd == 31) return true;
-    }
-    return false;
-}
-
-std::vector<Mapping> read_maps() {
-    std::vector<Mapping> out;
-    FILE *f = std::fopen("/proc/self/maps", "r");
-    if (f == nullptr) return out;
-    char line[1024];
-    while (std::fgets(line, sizeof(line), f) != nullptr) {
-        unsigned long start = 0;
-        unsigned long end = 0;
-        unsigned long fileoff = 0;
-        char perms[5] = {0};
-        char path_buf[512] = {0};
-        int scanned = std::sscanf(line, "%lx-%lx %4s %lx %*s %*lu %511[^\n]",
-                                  &start, &end, perms, &fileoff, path_buf);
-        if (scanned < 3) continue;
-        Mapping m;
-        m.start = static_cast<uintptr_t>(start);
-        m.end = static_cast<uintptr_t>(end);
-        m.offset = static_cast<uintptr_t>(fileoff);
-        std::strncpy(m.perms, perms, 4);
-        m.perms[4] = '\0';
-        if (scanned >= 4) {
-            const char *trim = path_buf;
-            while (*trim == ' ' || *trim == '\t') ++trim;
-            m.path.assign(trim);
-        }
-        out.push_back(std::move(m));
-    }
-    std::fclose(f);
-    return out;
-}
-
-std::string jstring_to_string(JNIEnv *env, jstring value) {
-    if (value == nullptr) return {};
-    const char *chars = env->GetStringUTFChars(value, nullptr);
-    if (chars == nullptr) return {};
-    std::string out(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return out;
+    return insn == 0xD503233F || insn == 0xD503237F ||
+            (insn & 0xFFC07FFF) == 0xA9807BFD || (insn & 0xFFC07FFF) == 0xA9007BFD ||
+            (insn & 0xFF8003FF) == 0xD10003FF;
 }
 
 bool library_matches(const std::string &path, const std::string &name) {
@@ -189,12 +184,13 @@ bool checked_range_end(uintptr_t start, std::size_t len, uintptr_t *end) {
     return true;
 }
 
-const Mapping *containing_mapping(const std::vector<Mapping> &maps, uintptr_t addr, std::size_t len) {
-    uintptr_t end = 0;
-    if (!checked_range_end(addr, len, &end)) return nullptr;
-    for (const auto &m : maps) {
-        if (addr >= m.start && end <= m.end) return &m;
-    }
+bool fits_native_word(jlong value) {
+    return value > 0 && static_cast<std::uint64_t>(value) <= UINTPTR_MAX;
+}
+
+const MemoryRange *containing_mapping(const std::vector<MemoryRange> &maps, uintptr_t addr, std::size_t len) {
+    for (const auto &m : maps)
+        if (m.contains(addr, len)) return &m;
     return nullptr;
 }
 
@@ -256,7 +252,7 @@ uintptr_t scan_pattern(uintptr_t start, uintptr_t end, const Pattern &pattern) {
 }
 
 jlongArray native_find_module(JNIEnv *env, jclass, jstring name_j) {
-    std::string name = jstring_to_string(env, name_j);
+    std::string name = copy_utf_chars(env, name_j);
     jlongArray out = env->NewLongArray(2);
     if (out == nullptr) return nullptr;
     jlong values[2] = {0, 0};
@@ -272,20 +268,19 @@ jlongArray native_find_module(JNIEnv *env, jclass, jstring name_j) {
 }
 
 jlong native_pattern_scan(JNIEnv *env, jclass, jlong base_j, jlong size_j, jstring pattern_j) {
-    if (base_j == 0 || size_j <= 0 || pattern_j == nullptr) return 0;
-    std::string pat = jstring_to_string(env, pattern_j);
+    if (!fits_native_word(base_j) || !fits_native_word(size_j) || pattern_j == nullptr) return 0;
+    std::string pat = copy_utf_chars(env, pattern_j);
     Pattern p;
     if (!parse_pattern(pat, p)) return 0;
 
-    auto maps = read_maps();
     uintptr_t base = static_cast<uintptr_t>(base_j);
     std::size_t size = static_cast<std::size_t>(size_j);
     uintptr_t limit = 0;
     if (!checked_range_end(base, size, &limit)) return 0;
 
-    for (const auto &m : maps) {
-        if (m.perms[0] != 'r') continue;
-        uintptr_t scan_start = std::max(base, m.start);
+    for (const auto &m : process_ranges()) {
+        if (!m.readable) continue;
+        uintptr_t scan_start = std::max(base, m.begin);
         uintptr_t scan_limit = std::min(limit, m.end);
         if (scan_limit <= scan_start) continue;
         const uintptr_t match = scan_pattern(scan_start, scan_limit, p);
@@ -295,19 +290,19 @@ jlong native_pattern_scan(JNIEnv *env, jclass, jlong base_j, jlong size_j, jstri
 }
 
 jlong native_resolve_symbol(JNIEnv *env, jclass, jstring lib_j, jstring sym_j) {
-    std::string lib = jstring_to_string(env, lib_j);
-    std::string sym = jstring_to_string(env, sym_j);
+    std::string lib = copy_utf_chars(env, lib_j);
+    std::string sym = copy_utf_chars(env, sym_j);
     if (lib.empty() || sym.empty()) return 0;
     const auto info = find_module_info(lib.c_str());
     return static_cast<jlong>(info.valid ? resolve_export(info.base, sym.c_str()) : 0);
 }
 
 jbyteArray native_read_memory(JNIEnv *env, jclass, jlong address_j, jint length) {
-    if (address_j == 0 || length <= 0) return nullptr;
-    auto maps = read_maps();
+    if (!fits_native_word(address_j) || length <= 0 || length > 8 * 1024 * 1024) return nullptr;
+    auto maps = process_ranges();
     uintptr_t address = static_cast<uintptr_t>(address_j);
-    const Mapping *m = containing_mapping(maps, address, static_cast<std::size_t>(length));
-    if (m == nullptr || m->perms[0] != 'r') return nullptr;
+    const MemoryRange *m = containing_mapping(maps, address, static_cast<std::size_t>(length));
+    if (m == nullptr || !m->readable) return nullptr;
     jbyteArray out = env->NewByteArray(length);
     if (out == nullptr) return nullptr;
     env->SetByteArrayRegion(out, 0, length, reinterpret_cast<const jbyte *>(address));
@@ -315,14 +310,14 @@ jbyteArray native_read_memory(JNIEnv *env, jclass, jlong address_j, jint length)
 }
 
 jboolean native_write_memory(JNIEnv *env, jclass, jlong address_j, jbyteArray data_j) {
-    if (address_j == 0 || data_j == nullptr) return JNI_FALSE;
+    if (!fits_native_word(address_j) || data_j == nullptr) return JNI_FALSE;
     jsize length = env->GetArrayLength(data_j);
     constexpr jsize kMaxWriteBytes = 8 * 1024 * 1024;
     if (length <= 0 || length > kMaxWriteBytes) return JNI_FALSE;
 
-    auto maps = read_maps();
+    auto maps = process_ranges();
     uintptr_t address = static_cast<uintptr_t>(address_j);
-    const Mapping *m = containing_mapping(maps, address, static_cast<std::size_t>(length));
+    const MemoryRange *m = containing_mapping(maps, address, static_cast<std::size_t>(length));
     if (m == nullptr) return JNI_FALSE;
 
     // Complete all allocation/JNI work before changing page permissions.
@@ -341,11 +336,11 @@ jboolean native_write_memory(JNIEnv *env, jclass, jlong address_j, jbyteArray da
     std::size_t aligned_len = aligned_end - aligned_start;
 
     int new_prot = PROT_READ | PROT_WRITE;
-    if (m->perms[2] == 'x') new_prot |= PROT_EXEC;
+    if (m->executable) new_prot |= PROT_EXEC;
     int orig_prot = 0;
-    if (m->perms[0] == 'r') orig_prot |= PROT_READ;
-    if (m->perms[1] == 'w') orig_prot |= PROT_WRITE;
-    if (m->perms[2] == 'x') orig_prot |= PROT_EXEC;
+    if (m->readable) orig_prot |= PROT_READ;
+    if (m->writable) orig_prot |= PROT_WRITE;
+    if (m->executable) orig_prot |= PROT_EXEC;
 
     if (mprotect(reinterpret_cast<void *>(aligned_start), aligned_len, new_prot) != 0) {
         NU_LOGW("mprotect(+W) failed at %p len=%zu", reinterpret_cast<void *>(aligned_start), aligned_len);
@@ -369,7 +364,7 @@ jboolean native_write_memory(JNIEnv *env, jclass, jlong address_j, jbyteArray da
 }
 
 jlongArray native_find_string_xrefs(JNIEnv *env, jclass, jstring lib_j, jlong string_va_j, jint max_results_j) {
-    std::string lib = jstring_to_string(env, lib_j);
+    std::string lib = copy_utf_chars(env, lib_j);
     auto empty_result = [env]() { return env->NewLongArray(0); };
     if (lib.empty() || string_va_j <= 0) return empty_result();
 
@@ -403,14 +398,6 @@ jlongArray native_find_string_xrefs(JNIEnv *env, jclass, jstring lib_j, jlong st
 }
 
 }  // namespace
-
-std::vector<MemoryRange> process_ranges() {
-    std::vector<MemoryRange> out;
-    for (const auto& mapping : read_maps())
-        out.push_back({mapping.start, mapping.end, mapping.perms[0] == 'r',
-                       mapping.perms[1] == 'w', mapping.perms[2] == 'x'});
-    return out;
-}
 
 ModuleInfo find_module_info(const char *library_name) {
     ModuleInfo info;
@@ -521,9 +508,6 @@ std::vector<uintptr_t> find_adrp_add_xrefs(uintptr_t text_start, uintptr_t text_
     if (text_start == 0 || text_end <= text_start || text_start % alignof(uint32_t) != 0
             || text_end - text_start < sizeof(uint32_t)) return results;
 
-    uintptr_t target_page = target_va & ~0xFFFULL;
-    uint32_t target_offset = target_va & 0xFFF;
-
     uintptr_t scan = text_start;
     uintptr_t limit = text_end - 4;
 
@@ -534,20 +518,21 @@ std::vector<uintptr_t> find_adrp_add_xrefs(uintptr_t text_start, uintptr_t text_
             continue;
         }
         AdrpDecode adrp = decode_adrp(insn, scan);
-        if (!adrp.valid || adrp.target_page != target_page) {
+        if (!adrp.valid) {
             scan += 4;
             continue;
         }
 
-        // Optimized AArch64 often separates ADRP from the consuming ADD/LDR by register moves,
-        // guards, or argument setup. Accept a short forward window instead of only ADRP+next.
+        // Diagnostic candidates use a bounded linear window. Stop conservatively on a possible
+        // register write or control transfer, including instructions we do not otherwise decode.
         constexpr int kForwardInsnWindow = 8;
         for (int i = 1; i <= kForwardInsnWindow && static_cast<uintptr_t>(4 * i) <= limit - scan; ++i) {
             uint32_t candidate = *reinterpret_cast<const uint32_t *>(scan + 4 * i);
-            if (completes_page_ref(candidate, adrp, target_offset)) {
+            if (completes_page_ref(candidate, adrp, target_va)) {
                 results.push_back(scan);
                 break;
             }
+            if (ends_page_reference(candidate, adrp.rd)) break;
         }
         // A second ADRP can sit between this ADRP and its consuming ADD/LDR.
         scan += 4;

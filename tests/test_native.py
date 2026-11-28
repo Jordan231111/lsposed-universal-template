@@ -19,8 +19,10 @@ class NativeScannerTests(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.executable = Path(cls.temp.name) / "scanner-checks"
         code = (ROOT / "app/src/main/cpp/native_utils.cpp").read_text()
-        boundary = code[code.index("template<auto Function> struct JniBoundary;"):code.index("struct Mapping {")]
-        decoders = code[code.index("struct AdrpDecode {"):code.index("std::vector<Mapping> read_maps()")]
+        boundary = code[code.index("template<auto Function> struct JniBoundary;"):
+                        code.index("\n};", code.index("struct JniBoundary<Function>")) + 3]
+        decoders = code[code.index("struct AdrpDecode {"):
+                        code.index("\n}", code.index("bool is_function_prologue(")) + 2]
         scanners = code[code.index("std::vector<uintptr_t> find_adrp_add_xrefs("):
                         code.index("uintptr_t find_string_va(")]
         patterns = code[code.index("struct Pattern {"):code.index("jlongArray native_find_module(")]
@@ -74,6 +76,43 @@ int main(int argc, char** argv) {
         auto hits = find_adrp_add_xrefs(start, start + sizeof(words), start + 16, 16);
         return hits.size() == 1 && hits[0] == start ? 0 : 1;
     }
+    if (test == "xref_clobber_or_branch") {
+        for (auto stop : {0xD2800000u, 0xD65F03C0u, 0x14000002u, 0x54000040u}) {
+            alignas(4096) uint32_t words[] = {0x90000000, stop, 0x91004000};
+            auto start = reinterpret_cast<uintptr_t>(words);
+            if (!find_adrp_add_xrefs(start, start + sizeof(words), start + 16, 16).empty()) return 1;
+        }
+        alignas(4096) uint32_t words[] = {0x9000001F, 0x910043E0};
+        auto start = reinterpret_cast<uintptr_t>(words);
+        return find_adrp_add_xrefs(start, start + sizeof(words), start + 16, 16).empty() ? 0 : 1;
+    }
+    if (test == "xref_cross_page") {
+        alignas(4096) uint32_t words[] = {0x90000000, 0xF9480001};
+        auto start = reinterpret_cast<uintptr_t>(words);
+        auto hits = find_adrp_add_xrefs(start, start + sizeof(words), start + 4096, 16);
+        if (hits.size() != 1) return 1;
+        words[1] = 0x91400401; // ADD X1, X0, #1, LSL #12.
+        hits = find_adrp_add_xrefs(start, start + sizeof(words), start + 4096, 16);
+        return hits.size() == 1 ? 0 : 1;
+    }
+    if (test == "xref_memory_registers") {
+        for (auto preserved : {0xF9000020u, 0xA90007E0u}) { // STR X0,[X1]; STP X0,X1,[SP].
+            alignas(4096) uint32_t words[] = {0x90000000, preserved, 0x91004000};
+            auto start = reinterpret_cast<uintptr_t>(words);
+            if (find_adrp_add_xrefs(start, start + sizeof(words), start + 16, 16).size() != 1) return 1;
+        }
+        for (auto overwritten : {0xA94003E1u, 0xF8008401u}) { // LDP X1,X0,[SP]; STR X1,[X0],#8.
+            alignas(4096) uint32_t words[] = {0x90000000, overwritten, 0x91004000};
+            auto start = reinterpret_cast<uintptr_t>(words);
+            if (!find_adrp_add_xrefs(start, start + sizeof(words), start + 16, 16).empty()) return 1;
+        }
+        return 0;
+    }
+    if (test == "prologue_registers") {
+        if (!is_function_prologue(0xA9BF7BFD) || !is_function_prologue(0xD10043FF)) return 1;
+        if (is_function_prologue(0xA9000001) || is_function_prologue(0xD100001F)) return 1;
+        return 0;
+    }
     if (test == "patterns") {
         uint8_t bytes[] = {0xAA,0xBB,0xCC,0xDD};
         uintptr_t start = reinterpret_cast<uintptr_t>(bytes);
@@ -102,7 +141,8 @@ int main(int argc, char** argv) {
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-for case in ("partial_instruction", "adjacent_adrp", "backward_bound", "complete_pair", "patterns", "jni_boundary"):
+for case in ("partial_instruction", "adjacent_adrp", "backward_bound", "complete_pair", "patterns",
+             "xref_clobber_or_branch", "xref_cross_page", "xref_memory_registers", "prologue_registers", "jni_boundary"):
     setattr(NativeScannerTests, "test_" + case, lambda self, case=case: self.run_case(case))
 
 
