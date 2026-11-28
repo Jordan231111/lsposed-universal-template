@@ -36,8 +36,10 @@ def run(*arguments, env=None):
 
 def signer(path):
     output = run("apksigner", "verify", "--min-sdk-version", "28", "--verbose", "--print-certs", path)
-    certificates = set(re.findall(r"^(?!Source Stamp).*certificate SHA-256 digest: ([0-9a-f]{64})$", output, re.M))
-    if len(certificates) != 1:
+    certificates = set(re.findall(
+        r"^(?:Signer #\d+|V\d+(?:\.\d+)* Signer):? certificate SHA-256 digest: ([0-9a-f]{64})\s*$",
+        output, re.M))
+    if re.findall(r"^Number of signers: (\d+)\s*$", output, re.M) != ["1"] or len(certificates) != 1:
         raise ValueError(f"Expected one signing certificate: {Path(path).name}")
     return certificates.pop()
 
@@ -57,6 +59,26 @@ def validate_identities(identities):
         raise ValueError("Require exactly one base and unique split IDs")
     if any(split and not re.fullmatch(r"[A-Za-z0-9_.-]+", split) for split in splits):
         raise ValueError("Invalid split identity")
+
+
+def verify_embedded(base, module_hash, original_hash):
+    with zipfile.ZipFile(base) as archive:
+        names = archive.namelist()
+        config_name = "assets/lspatch/config.json"
+        original = "assets/lspatch/origin.apk"
+        modules = [n for n in names if re.fullmatch(r"assets/lspatch/modules/[^/]+\.apk", n)]
+        if names.count(config_name) != 1 or names.count(original) != 1 or len(modules) != 1:
+            raise ValueError("Require exactly one loader configuration, original APK and embedded module")
+        config = json.loads(archive.read(config_name))
+        loader = config.get("lspConfig") if isinstance(config, dict) else None
+        if (not isinstance(loader, dict) or loader.get("VERSION_CODE") != 487 or loader.get("API_CODE") != 102
+                or config.get("useManager") is not False or config.get("sigBypassLevel") != 2
+                or config.get("debuggable") is not False):
+            raise ValueError("Unexpected LSPatch build or embedded configuration")
+        for name, expected in ((original, original_hash), (modules[0], module_hash)):
+            with archive.open(name) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise ValueError(f"Embedded payload differs from its input: {name}")
 
 
 def main():
@@ -108,6 +130,8 @@ def main():
         with zipfile.ZipFile(path) as archive:
             if "assets/lspatch/config.json" in archive.namelist():
                 raise ValueError("Use original APKs, not a previously patched target")
+    module_hash = digest(module)
+    original_hash = digest(next(path for path, (_, _, split) in zip(inputs, identities) if not split))
     jar = Path(run(ROOT / "tools/download-lspatch.sh").strip())
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="lspatch-", dir=output.parent) as folder:
@@ -125,13 +149,6 @@ def main():
         if len(patched) != len(identities) or set(map(apk_identity, patched)) != set(identities):
             raise ValueError("Patching changed the package/version/split composition")
         base = next(path for path in patched if not apk_identity(path)[2])
-        with zipfile.ZipFile(base) as archive:
-            modules = [name for name in archive.namelist() if re.fullmatch(r"assets/lspatch/modules/[^/]+\.apk", name)]
-            if len(modules) != 1:
-                raise ValueError("The patched base must contain exactly one embedded module")
-            with archive.open(modules[0]) as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != digest(module):
-                    raise ValueError("Embedded module differs from the verified release APK")
         for path in patched:
             aligned = subprocess.run(["zipalign", "-c", "-P", "16", "4", str(path)], capture_output=True)
             if aligned.returncode:
@@ -144,6 +161,7 @@ def main():
             run("zipalign", "-c", "-P", "16", "4", path)
             if signer(path) != expected:
                 raise ValueError("Patched APK signing identity mismatch")
+        verify_embedded(base, module_hash, original_hash)
         bundle = stage / "candidate.apks"
         with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for path in patched:
@@ -151,7 +169,7 @@ def main():
         with zipfile.ZipFile(bundle) as archive:
             if archive.testzip():
                 raise ValueError("Bundle CRC validation failed")
-        receipt = {"module_sha256": digest(module), "bundle_sha256": digest(bundle),
+        receipt = {"module_sha256": module_hash, "original_base_sha256": original_hash, "bundle_sha256": digest(bundle),
                    "certificate_sha256": expected,
                    "identities": identities, "patcher": "LSPatch 1.2 build 487", "signature_level": 2,
                    "zip_alignment": 16384}

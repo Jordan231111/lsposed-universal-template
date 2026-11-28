@@ -42,7 +42,7 @@ public final class TemplateConfig {
 
     public static final String MENU_BUBBLE_TEXT = "Nyx";
     public static final String MENU_TITLE = "Universal Module";
-    public static final String MENU_SUBTITLE = "By Nyxane";
+    public static final String MENU_SUBTITLE = "By YourName";
 
     /** Shows the floating button and movable rectangular menu inside the target Activity. */
     public static final boolean ENABLE_OVERLAY = true;

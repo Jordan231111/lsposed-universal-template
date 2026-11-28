@@ -40,6 +40,7 @@ def main():
             raise RuntimeError(f"ADB failed ({result.returncode}): {result.stdout}{result.stderr}")
         return result
 
+    remote_created = False
     try:
         with tempfile.TemporaryDirectory(prefix="template-native-") as folder:
             work = Path(folder)
@@ -73,7 +74,8 @@ def main():
                             str(ROOT / "app/src/main/cpp/library_observer.cpp"), str(ROOT / "app/src/main/cpp/native_utils.cpp"),
                             "-L", str(work), "-lshadowhook", "-llog", "-ldl", "-o", str(work / "native-probe")],
                            check=True, capture_output=True)
-            adb("shell", "mkdir", "-p", remote)
+            adb("shell", "mkdir", remote)
+            remote_created = True
             for name in ("native-probe", "libshadowhook.so", "libshadowhook_nothing.so", "libtemplate_late.so"):
                 adb("push", work / name, remote + "/" + name)
             adb("shell", "chmod", "755", remote + "/native-probe")
@@ -84,7 +86,8 @@ def main():
             args.output.write_text(json.dumps(receipt, indent=2) + "\n")
             print(json.dumps(receipt, indent=2))
     finally:
-        adb("shell", "rm", "-rf", remote)
+        if remote_created:
+            adb("shell", "rm", "-r", remote)
 
 
 if __name__ == "__main__":

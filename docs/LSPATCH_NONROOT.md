@@ -32,14 +32,15 @@ The tool then:
 1. Verifies modern metadata, the module's signer, and the configured keystore certificate.
 2. Uses the integrity-pinned patcher, embedded module mode and explicit signature level 2.
 3. Checks that the exact package/version/split composition is preserved.
-4. Verifies the embedded module's SHA-256 against the supplied module APK.
-5. Aligns uncompressed native ZIP entries for 16 KiB pages when needed, re-signs with alignment
+4. Aligns uncompressed native ZIP entries for 16 KiB pages when needed, re-signs with alignment
    preserved, and verifies every final signer and alignment.
+5. Verifies the loader configuration and compares the embedded original and module against their
+   input SHA-256 digests in the final base.
 6. Checks the archive CRC and atomically replaces the requested bundle only after validation.
 
 Passwords are passed through the environment to a short-lived Java launcher/signing tools, not
 placed in the patcher's command line or generated source. Temporary staging inputs are deleted.
-The optional receipt records module/bundle hashes, identities, signer, patcher and alignment.
+The optional receipt records original-base, module and bundle hashes, identities, signer, patcher and alignment.
 
 The `.apks` is an SAI ZIP bundle containing only the patched target base/splits. It is **not** a
 bundletool APK set. Do not add the standalone module APK at archive top level; it is embedded

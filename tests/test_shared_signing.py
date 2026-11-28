@@ -1,7 +1,10 @@
 """The selected profile is atomic, and partial environment input cannot change identities."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,6 +15,23 @@ SPEC.loader.exec_module(SIGNING)
 
 
 class SharedSigningTests(unittest.TestCase):
+    def test_ci_uses_test_key_only_when_all_distribution_inputs_are_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "outputs"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TEMPLATE_")}
+            env.update(GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(root))
+            command = [sys.executable, str(ROOT / "tools/setup_shared_signing.py")]
+            self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+            subprocess.run(command + ["--ci-test-if-unconfigured"], env=env, capture_output=True, check=True)
+            self.assertEqual(output.read_text(), "test_signing=true\n")
+            output.write_text("")
+            result = subprocess.run(command + ["--ci-test-if-unconfigured"],
+                                    env={**env, "TEMPLATE_KEY_ALIAS": "incomplete"}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(output.read_text(), "")
+            self.assertFalse((root / "shared-android-signing.p12").exists())
+
     def test_profile_and_partial_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -78,8 +78,9 @@ def configure(args: argparse.Namespace) -> str:
     native = args.native_lib or old_native
 
     def package_text(text: str) -> str:
-        return (text.replace(old_package, new_package)
-                    .replace(old_package.replace(".", "/"), new_package.replace(".", "/")))
+        text = re.sub(r"(?<![\w.$])" + re.escape(old_package) + r"(?![\w$])", new_package, text)
+        return re.sub(r"(?<![\w$])" + re.escape(old_package.replace(".", "/")) + r"(?![\w$])",
+                      new_package.replace(".", "/"), text)
 
     # Restrict edits to template sources/metadata/docs. Never rewrite this tool, caches, or artifacts.
     paths = [gradle, ROOT / "app/proguard-rules.pro", ROOT / "app/src/main/AndroidManifest.xml"]
@@ -120,6 +121,17 @@ def configure(args: argparse.Namespace) -> str:
     text = replace_once(r'public static final String MENU_TITLE = "(?:\\.|[^"\\])*";',
                         "public static final String MENU_TITLE = " + json.dumps(name, ensure_ascii=False) + ";",
                         text, "MENU_TITLE")
+    metadata = ROOT / "app/src/main/resources/META-INF/xposed"
+    prop = metadata / "module.prop"
+    prior_author = re.search(r"^author=(.*)$", edits[prop], re.M)
+    bylines = {"By YourName", "By Nyxane"}
+    if prior_author:
+        bylines.add("By " + prior_author[1].replace("\\\\", "\\"))
+    for byline in bylines:
+        old = "MENU_SUBTITLE = " + json.dumps(byline, ensure_ascii=False) + ";"
+        if old in text:
+            text = text.replace(old, "MENU_SUBTITLE = " + json.dumps("By " + author, ensure_ascii=False) + ";", 1)
+            break
     text = replace_once(r'public static final String NATIVE_LIBRARY_NAME = "[^"]+";',
                         f'public static final String NATIVE_LIBRARY_NAME = "{native}";', text, "native library constant")
     plan(new_config, text)
@@ -130,9 +142,7 @@ def configure(args: argparse.Namespace) -> str:
         raise ValueError("CMake target and NATIVE_LIBRARY_NAME disagree; resolve this before configuring")
     plan(cmake, re.sub(rf"\b{re.escape(old_native)}\b(?!\.cpp)", native, cmake_text))
 
-    metadata = ROOT / "app/src/main/resources/META-INF/xposed"
     plan(metadata / "scope.list", "\n".join(targets) + "\n")
-    prop = metadata / "module.prop"
     text = edits[prop]
     for key, value in (("id", new_package), ("name", name), ("author", author)):
         # module.prop uses Java-properties escaping, independently of Java/XML source escaping.

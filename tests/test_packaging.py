@@ -1,11 +1,14 @@
 """Reject invalid split sets and ambiguous signing configuration before producing artifacts."""
 import importlib.util
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(os.environ.get("TEMPLATE_TEST_ROOT", Path(__file__).resolve().parents[1]))
 SPEC = importlib.util.spec_from_file_location("packaging_tool", ROOT / "tools/package-lspatch.py")
@@ -28,9 +31,38 @@ class PackagingTests(unittest.TestCase):
         from unittest.mock import patch
         expected = "a" * 64
         with patch.object(PACKAGING, "run", return_value=(
-                "V2 Signer: certificate SHA-256 digest: " + expected + "\n"
+                "Number of signers: 1\nV2 Signer: certificate SHA-256 digest: " + expected + "\n"
                 "Source Stamp Signer certificate SHA-256 digest: " + "b" * 64 + "\n")):
             self.assertEqual(PACKAGING.signer("source.apk"), expected)
+        with patch.object(PACKAGING, "run", return_value=(
+                "Number of signers: 2\nSigner #1 certificate SHA-256 digest: " + expected + "\n")):
+            with self.assertRaises(ValueError):
+                PACKAGING.signer("source.apk")
+
+    def test_embedded_original_module_and_loader_must_match(self):
+        config = {"useManager": False, "debuggable": False, "sigBypassLevel": 2,
+                  "lspConfig": {"VERSION_CODE": 487, "API_CODE": 102}}
+        module_hash = hashlib.sha256(b"module").hexdigest()
+        original_hash = hashlib.sha256(b"publisher").hexdigest()
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder) / "base.apk"
+            for original, module, settings, valid in [
+                    (b"publisher", b"module", config, True), (b"changed", b"module", config, False),
+                    (b"publisher", b"changed", config, False),
+                    (b"publisher", b"module", {**config, "useManager": True}, False),
+                    (b"publisher", b"module", {**config, "debuggable": True}, False),
+                    (b"publisher", b"module", {**config, "lspConfig": {"VERSION_CODE": 487, "API_CODE": 101}}, False),
+                    (b"publisher", b"module", {**config, "lspConfig": None}, False)]:
+                with zipfile.ZipFile(base, "w") as archive:
+                    archive.writestr("assets/lspatch/config.json", json.dumps(settings))
+                    archive.writestr("assets/lspatch/origin.apk", original)
+                    archive.writestr("assets/lspatch/modules/example.apk", module)
+                with self.subTest(original=original, module=module, config=settings):
+                    if valid:
+                        PACKAGING.verify_embedded(base, module_hash, original_hash)
+                    else:
+                        with self.assertRaises(ValueError):
+                            PACKAGING.verify_embedded(base, module_hash, original_hash)
 
     def test_signing_errors_preserve_existing_output(self):
         env = {key: value for key, value in os.environ.items() if not key.startswith("TEMPLATE_")}

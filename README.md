@@ -25,8 +25,8 @@ and [validation](docs/VALIDATION.md) for the supported contracts and verificatio
 
 | Component | Pin |
 | --- | --- |
-| Android Gradle Plugin | 9.5.1 |
-| Gradle | 9.9.0, distribution SHA-256 verified |
+| Android Gradle Plugin | 9.5.3 |
+| Gradle | 9.9.3, distribution SHA-256 verified |
 | JDK | 21 for builds and LSPatch; Java sources target 17 |
 | compile/target SDK | 37; device minimum 28 |
 | NDK | 30.0.16248370 (r30 LTS) |
@@ -46,16 +46,20 @@ SDK CMake is intentionally pinned separately from a desktop CMake installation.
 python3 tools/configure-template.py \
   --package com.yourname.yourmodule --name "Your Module" \
   --target com.example.target --author "YourName" --native-lib module_runtime
-./gradlew :app:assembleDebug
+./gradlew -Ptemplate.localTestSigning=true :app:assembleDebug
 ```
 
 Edit `TemplateConfig.java` for target processes and optional IL2CPP initialization. The configure
 command keeps Java packages, JNI registration, module metadata and native library names aligned.
 Do not include a second XposedBridge/API-93 module flavor.
 
-Local debug and release builds load the shared identity from
-`/Users/jordan/.android/signing/jordan-modules.json`. See [SIGNING.md](SIGNING.md)
-for the key path, certificate and CI configuration.
+The first build above generates a local test key. For distributable builds, select your signing
+profile with `ANDROID_SIGNING_PROFILE` or configure the five signing variables. Jordan's default
+profile is `~/.android/signing/jordan-modules.json`. [Signing instructions](SIGNING.md)
+
+Engine detection runs on a bounded background worker. It reads the base and split archives
+once per installed path, retries unavailable archives, and checks for libraries loaded since the
+previous sample. The first activity can resume while diagnostics are running.
 
 ```sh
 ./gradlew :app:assembleRelease
@@ -74,7 +78,8 @@ FeatureRegistry.register(FeatureRegistry.Feature.integer("amount", "Amount", 1, 
 FeatureRegistry.register(FeatureRegistry.Feature.number("ratio", "Ratio", 1f, 0f, 2f, 0.05f));
 ```
 
-Bool controls and every numeric feature render automatically. Integer controls are limited to
+The open menu picks up new and redefined controls. Replacing a numeric definition normalizes
+the live setting to its new bounds and step. Integer controls are limited to
 the exact float integer range (±16,777,216). Numeric input is finite, bounded,
 and normalized to its declared step. Five-argument `number` preserves continuous float values.
 Settings use `.<module applicationId>.settings.json` inside the target's files directory, avoiding

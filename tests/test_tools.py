@@ -65,6 +65,22 @@ class ConfigureTests(unittest.TestCase):
         config = (self.root / "app/src/main/java/com/review/module/TemplateConfig.java").read_text()
         self.assertIn('MENU_TITLE = "Lab \\"A&B\\"";', config)
 
+    def test_generated_byline_and_namespace_boundaries(self):
+        namespace = re.search(r'namespace\s*=\s*"([^"]+)"', (self.root / "app/build.gradle.kts").read_text())[1]
+        java = self.root / "app/src/main/java" / namespace.replace(".", "/")
+        config = java / "TemplateConfig.java"
+        unrelated = namespace + "2, " + namespace.replace(".", "/") + "2"
+        config.write_text(config.read_text() + "\n// unrelated: " + unrelated + "\n")
+        result = self.configure("--author", 'A "B"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        moved = self.root / "app/src/main/java/com/review/module/TemplateConfig.java"
+        value = moved.read_text()
+        self.assertIn('MENU_SUBTITLE = "By A \\"B\\"";', value)
+        self.assertIn(unrelated, value)
+        moved.write_text(value.replace('MENU_SUBTITLE = "By A \\"B\\"";', 'MENU_SUBTITLE = "Lab settings";'))
+        self.assertEqual(self.configure("--author", "New author").returncode, 0)
+        self.assertIn('MENU_SUBTITLE = "Lab settings";', moved.read_text())
+
     def test_configuration_does_not_rewrite_tools_or_artifacts(self):
         artifact = self.root / "artifacts/notes.txt"
         artifact.parent.mkdir(exist_ok=True)

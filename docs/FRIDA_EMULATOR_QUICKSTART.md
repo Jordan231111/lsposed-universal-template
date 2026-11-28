@@ -1,20 +1,20 @@
 # Frida reconnaissance
 
-Use a matching host/server/bridge set on an owned or authorized test process. Do not upgrade the
-host with an unbounded pip command while leaving an older server or locally patched emulator kit.
-The local default is the patched undetected-frida 17.26.3 server/gadget/inject kit with matching
-17.26.3 Python/client and frida-tools 14.13.1. A newer upstream release does not replace this
-validated pairing automatically. Updating the kit requires revalidating its local patches.
+Use a matching host, device runtime and bridge for your owned test process. The local emulator
+workflow was validated with Frida 17.26.3 and frida-tools 14.13.1. Recheck the read-only agent
+against the selected process when changing runtimes.
 
 Discover the device instead of retaining a previous emulator port:
 
 ```sh
-"/Applications/MuMuPlayer Pro.app/Contents/MacOS/mumutool" info 0
 adb devices -l
 frida --version
 # Select that device explicitly for all following commands.
 frida-ps -D DEVICE_SERIAL -a
 ```
+
+On macOS, `"/Applications/MuMuPlayer Pro.app/Contents/MacOS/mumutool" info 0` also reports the
+current ADB port of MuMu instance 0.
 
 Match the server's architecture to the actual process/device. Native template helpers support
 ARM/ARM64. Root/writable-system remounts are not required simply to read metadata through an

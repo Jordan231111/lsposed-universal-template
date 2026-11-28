@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage the selected CI signing identity without putting credentials in the checkout."""
 import base64
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -9,9 +10,18 @@ import subprocess
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ci-test-if-unconfigured", action="store_true",
+                        help="Use the temporary CI test identity when all five signing inputs are absent")
+    args = parser.parse_args()
     names = ("TEMPLATE_KS_BASE64", "TEMPLATE_KS_PASS", "TEMPLATE_KEY_ALIAS",
              "TEMPLATE_KEY_PASS", "TEMPLATE_CERT_SHA256")
     values = {name: os.environ.get(name, "") for name in names}
+    if args.ci_test_if_unconfigured and not any(values.values()):
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write("test_signing=true\n")
+        print("No distribution identity configured. CI will build with its temporary test identity.")
+        return
     if any(not value or "\n" in value or "\r" in value for value in values.values()):
         raise SystemExit("All shared signing secrets and the public certificate pin are required")
     expected = values["TEMPLATE_CERT_SHA256"].replace(":", "").lower()

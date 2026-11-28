@@ -60,18 +60,18 @@ lifetime stable during instrumentation; a debugger is not a crash isolation boun
 ## Embedded APK integration
 
 ```sh
-python3 tests/device/build_embedded_fixture.py --output artifacts/owned-qa
+python3 tests/device/build_embedded_fixture.py --test-signing --output artifacts/owned-qa
 # Install every APK inside artifacts/owned-qa/fixture.apks together with SAI, or extract and use adb install-multiple.
 python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
   --fixture artifacts/owned-qa/fixture.json
 ```
 
 The builder creates a random package identity, an owned Java host plus a configuration split, and
-an isolated configured module copy with an additional integer control. It exercises the same
-verified packager used for delivery. The UI checker accepts only that generated package format;
-it changes only fixture settings. It checks exact entry, independent controls, persistence,
-Activity recreation, both orientations and background/resume. Root is used only to read the
-fixture's settings file; the embedded module loads through LSPatch without a root injector.
+an isolated configured module copy with an additional integer control. The test-signing option
+generates and discards a key for this run. Omit it to verify a configured distribution identity.
+The fixture uses the delivery packager and checks its final embedded bytes. The UI checker reads
+the visible settings after a cold restart using ordinary ADB. It also exercises exact entry,
+late registration, host removal of the bubble, activity recreation, rotation and resume.
 
 To check a long menu, register enough features to fill several screens. Scroll midway down
 the list and resize the window until the column count changes. The first visible feature

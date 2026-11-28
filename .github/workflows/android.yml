@@ -6,23 +6,28 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: >-
             platform-tools
@@ -31,7 +36,11 @@ jobs:
             cmake;4.1.2
             ndk;30.0.16248370
 
-      - name: Load shared Android signing identity
+      - name: Check host regressions and documentation examples
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Select push signing identity
+        id: signing
         if: github.event_name != 'pull_request'
         env:
           TEMPLATE_KS_BASE64: ${{ secrets.TEMPLATE_KS_BASE64 }}
@@ -39,17 +48,14 @@ jobs:
           TEMPLATE_KEY_ALIAS: ${{ secrets.TEMPLATE_KEY_ALIAS }}
           TEMPLATE_KEY_PASS: ${{ secrets.TEMPLATE_KEY_PASS }}
           TEMPLATE_CERT_SHA256: ${{ vars.TEMPLATE_CERT_SHA256 }}
-        run: python3 tools/setup_shared_signing.py
+        run: python3 tools/setup_shared_signing.py --ci-test-if-unconfigured
 
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      - name: Check host regressions and documentation examples
-        run: python3 -m unittest discover -s tests -v
-
       - name: Build debug and release
         run: |
-          ./gradlew ${{ github.event_name == 'pull_request' && '-Ptemplate.localTestSigning=true' || '' }} \
+          ./gradlew ${{ (github.event_name == 'pull_request' || steps.signing.outputs.test_signing == 'true') && '-Ptemplate.localTestSigning=true' || '' }} \
             :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
             --stacktrace --warning-mode all
 

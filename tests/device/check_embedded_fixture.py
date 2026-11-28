@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import time
 import uuid
@@ -18,8 +17,9 @@ def main():
     args = p.parse_args()
     fixture = json.loads(args.fixture.read_text())
     host, module = fixture["host_package"], fixture["module_package"]
-    assert re.fullmatch(r"org\.template\.audit\.run[0-9a-f]{12}\.host", host), "Only owned generated fixtures"
-    assert module == host.removesuffix(".host") + ".module"
+    if (not re.fullmatch(r"org\.template\.audit\.run[0-9a-f]{12}\.host", host)
+            or module != host.removesuffix(".host") + ".module"):
+        p.error("Expected the matching host and module of an owned generated fixture")
     remote = "/data/local/tmp/template-ui-" + uuid.uuid4().hex + ".xml"
     checks = []
 
@@ -29,16 +29,21 @@ def main():
         return result.stdout
 
     def tree():
-        adb("shell", "uiautomator", "dump", remote)
+        status = adb("shell", "uiautomator", "dump", remote)
+        if "dumped to" not in status.lower():
+            raise RuntimeError("No fresh accessibility snapshot: " + status.strip())
         return ET.fromstring(adb("shell", "cat", remote))
 
-    def find(root, text):
-        matches = [n for n in root.iter("node") if n.get("text") == text]
+    def find(root, text, *, optional=False):
+        nodes = [n for n in root.iter("node") if n.get("package") == host]
+        matches = [n for n in nodes if n.get("text") == text]
         if not matches:
-            matches = [n for n in root.iter("node") if n.get("content-desc") == text]
+            matches = [n for n in nodes if n.get("content-desc") == text]
         if not matches:
-            matches = [n for n in root.iter("node") if n.get("class") == "android.widget.Button"
+            matches = [n for n in nodes if n.get("class") == "android.widget.Button"
                        and n.get("text", "").casefold() == text.casefold()]
+        if optional and not matches:
+            return None
         assert len(matches) == 1, (text, [n.get("text") for n in root.iter("node") if n.get("text")])
         return matches[0]
 
@@ -46,25 +51,43 @@ def main():
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
         adb("shell", "input", "tap", (x1 + x2) // 2, (y1 + y2) // 2)
 
+    def locate(text):
+        root = tree()
+        for direction in (-1, 1):
+            for _ in range(7):
+                match = find(root, text, optional=True)
+                if match is not None:
+                    return root, match
+                view = next((n for n in root.iter("node") if n.get("class") == "android.widget.ListView"
+                             and n.get("package") == host), None)
+                if view is None: break
+                x1, y1, x2, y2 = map(int, re.findall(r"\d+", view.get("bounds")))
+                # The menu reserves the end gutter for scrolling. Swiping over a SeekBar can
+                # change the value that this check is trying to read.
+                x = x2 - 2
+                low, high = y1 + (y2 - y1) // 4, y2 - (y2 - y1) // 4
+                start, end = (low, high) if direction == -1 else (high, low)
+                old = ET.tostring(view)
+                adb("shell", "input", "swipe", x, start, x, end, "300")
+                root = tree()
+                current = next((n for n in root.iter("node") if n.get("class") == "android.widget.ListView"
+                                and n.get("package") == host), None)
+                if current is None or ET.tostring(current) == old: break
+        return root, find(root, text)
+
     def click(text):
-        tap(find(tree(), text))
+        _, node = locate(text)
+        tap(node)
 
     def open_panel():
         root = tree()
         if not any(n.get("text") == "Template QA" for n in root.iter("node")):
             tap(find(root, "Toggle feature menu"))
 
-    def toggle(label):
-        root = tree()
-        for parent in root.iter("node"):
-            if any(n.get("text") == label for n in parent):
-                tap(next(n for n in parent if n.get("class") == "android.widget.Button"))
-                return
-        raise AssertionError(label)
-
-    def values():
-        command = f"cat /data/user/0/{host}/files/.{module}.settings.json"
-        return json.loads(adb("shell", "su", "-c", shlex.quote(command)))
+    def switch(label):
+        root, node = locate(label)
+        parent = next(p for p in root.iter("node") if node in list(p))
+        return next(n for n in parent if n.get("class") == "android.widget.Button")
 
     def enter(value):
         edit = next(n for n in tree().iter("node") if n.get("class") == "android.widget.EditText")
@@ -78,10 +101,25 @@ def main():
     def start():
         adb("shell", "am", "start", "-W", "-n", host + "/" + fixture["activity"])
 
+    def wait_for_orientation(landscape):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            root = tree()
+            decor = next((node for node in root.iter("node") if node.get("package") == host), None)
+            if decor is None: continue
+            left, top, right, bottom = map(int, re.findall(r"\d+", decor.get("bounds")))
+            if ((right - left > bottom - top) == landscape
+                    and find(root, "Toggle feature menu", optional=True) is not None):
+                return
+        raise AssertionError("Fixture did not settle in the requested orientation")
+
     try:
         adb("shell", "am", "force-stop", host)
         start()
+        click("Remove fixture bubble")
+        find(tree(), "Fixture removed the bubble")
         bubble = find(tree(), "Toggle feature menu")
+        checks.append("host removal repairs the bubble on a decor layout")
         tap(bubble)
         click("hide")
         hidden = tree()
@@ -97,30 +135,38 @@ def main():
         enter("5.4")
         # Android's soft keyboard can remain visible after dismissing the dialog.
         adb("shell", "input", "keyevent", "111")
-        find(tree(), "Example multiplier: 5.4")
+        locate("Example multiplier: 5.4")
         click("QA integer: 3.0")
         enter("7.6")
         adb("shell", "input", "keyevent", "111")
-        find(tree(), "QA integer: 8.0")
-        toggle("Module enabled")
-        state = values()
-        assert state["enabled"] is False and abs(state["multiplier"] - 5.4) < 1e-5 and state["qa_integer"] == 8
+        locate("QA integer: 8.0")
+        click("Decrease QA fraction")
+        locate("QA fraction: 1.0")
+        click("Increase QA fraction")
+        locate("QA fraction: 1.125")
+        checks.append("step buttons visit the slider tick adjacent to a partial final interval")
+        tap(switch("Module enabled"))
+        assert switch("Module enabled").get("text") == "OFF"
+        assert switch("Late QA toggle").get("text") == "ON"
+        checks.append("late feature registration updates the open menu")
         checks.append("independent numeric controls, exact input, integer normalization and bool persistence")
         click("X")
         adb("shell", "am", "force-stop", host); start(); open_panel()
-        find(tree(), "Example multiplier: 5.4"); find(tree(), "QA integer: 8.0")
-        assert values() == state
-        toggle("Module enabled"); click("X")
+        locate("Example multiplier: 5.4"); locate("QA integer: 8.0")
+        assert switch("Module enabled").get("text") == "OFF"
+        tap(switch("Module enabled")); click("X")
         checks.append("cold restart restores all feature values")
         for action in ("RECREATE ACTIVITY", "PORTRAIT", "LANDSCAPE"):
-            click(action); open_panel()
-            find(tree(), "Example multiplier: 5.4"); find(tree(), "QA integer: 8.0")
+            click(action)
+            if action != "RECREATE ACTIVITY": wait_for_orientation(action == "LANDSCAPE")
+            open_panel()
+            locate("Example multiplier: 5.4"); locate("QA integer: 8.0")
             click("X")
         checks.append("Activity recreation and both orientations")
         adb("shell", "input", "keyevent", "3"); start(); open_panel()
-        find(tree(), "Example multiplier: 5.4"); find(tree(), "QA integer: 8.0")
-        click("Reset"); find(tree(), "Example multiplier: 1.0"); find(tree(), "QA integer: 3.0")
-        assert values()["enabled"] is True
+        locate("Example multiplier: 5.4"); locate("QA integer: 8.0")
+        click("Reset"); locate("Example multiplier: 1.0"); locate("QA integer: 3.0")
+        assert switch("Module enabled").get("text") == "ON"
         checks.append("background/resume and reset refresh every control")
         click("X")
         receipt = {"passed": True, "checks": checks, "device_abis": adb("shell", "getprop", "ro.product.cpu.abilist").strip()}

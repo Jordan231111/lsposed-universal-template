@@ -1,27 +1,51 @@
 #!/usr/bin/env python3
 """Build an owned two-APK host and a uniquely configured module; package without touching apps."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from shared_signing import signing_environment
+from shared_signing import NAMES, signing_environment
+
+
+def fixture_signing(directory):
+    if any(os.environ.get(name) for name in NAMES):
+        raise ValueError("Clear shared signing variables before selecting a disposable fixture key")
+    key = directory / "fixture.p12"
+    password = secrets.token_urlsafe(24)
+    env = {**os.environ, "TEMPLATE_KS_PATH": str(key), "TEMPLATE_KS_PASS": password,
+           "TEMPLATE_KEY_PASS": password, "TEMPLATE_KEY_ALIAS": "fixture"}
+    options = ["-keystore", str(key), "-storetype", "PKCS12", "-storepass:env", "TEMPLATE_KS_PASS",
+               "-alias", "fixture"]
+    subprocess.run(["keytool", "-genkeypair", "-noprompt", *options, "-keyalg", "RSA", "-keysize", "2048",
+                    "-validity", "1", "-dname", "CN=Disposable Device Fixture"], env=env, check=True, capture_output=True)
+    cert = subprocess.check_output(["keytool", "-exportcert", *options], env=env)
+    env["TEMPLATE_CERT_SHA256"] = hashlib.sha256(cert).hexdigest()
+    return env
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New directory for this isolated QA build")
+    parser.add_argument("--test-signing", action="store_true", help="Use a disposable key for this fixture build")
     args = parser.parse_args()
-    signing = signing_environment()
-    work = args.output.resolve()
+    with tempfile.TemporaryDirectory(prefix="template-fixture-key-") as directory:
+        signing = fixture_signing(Path(directory)) if args.test_signing else signing_environment()
+        build(args.output.resolve(), signing)
+
+
+def build(work, signing):
     work.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:12]
     package = "org.template.audit.run" + run_id
@@ -55,6 +79,17 @@ public final class MainActivity extends Activity {
     landscape.setOnClickListener(v -> setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)); layout.addView(landscape);
     Button portrait = new Button(this); portrait.setText("Portrait");
     portrait.setOnClickListener(v -> setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)); layout.addView(portrait);
+    Button replace = new Button(this); replace.setText("Remove fixture bubble");
+    replace.setOnClickListener(v -> {
+      java.util.ArrayList<android.view.View> bubbles = new java.util.ArrayList<>();
+      getWindow().getDecorView().findViewsWithText(bubbles, "Toggle feature menu",
+          android.view.View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+      if (bubbles.size() == 1 && bubbles.get(0).getParent() instanceof android.view.ViewGroup parent) {
+        parent.removeView(bubbles.get(0));
+        title.setText("Fixture removed the bubble");
+      }
+    });
+    layout.addView(replace);
     setContentView(layout);
   }
 }
@@ -83,12 +118,23 @@ public final class MainActivity extends Activity {
             "--ks-key-alias", signing["TEMPLATE_KEY_ALIAS"], "--key-pass", "env:TEMPLATE_KEY_PASS", "--out", signed, aligned)
         apks.append(signed)
     copy = work / "module"
-    shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", ".gradle", "build", ".cxx", "artifacts", "__pycache__"))
+    ignore_generated = shutil.ignore_patterns(".git", ".gradle", "build", ".cxx", "artifacts", "__pycache__")
+    def ignore(directory, names):
+        skipped = ignore_generated(directory, names)
+        if Path(directory).resolve() == work.parent:
+            skipped.add(work.name)
+        return skipped
+    shutil.copytree(ROOT, copy, ignore=ignore)
     run(sys.executable, copy / "tools/configure-template.py", "--package", module, "--name", "Template QA",
         "--target", host, "--author", "Fixture", "--native-lib", "qa_runtime")
     registry = copy / "app/src/main/java" / module.replace(".", "/") / "FeatureRegistry.java"
     registry.write_text(registry.read_text().replace('            initialized = true;',
-        '            register(Feature.integer("qa_integer", "QA integer", 3, 1, 100));\n            initialized = true;'))
+        '            register(Feature.integer("qa_integer", "QA integer", 3, 1, 100));\n'
+        '            register(Feature.number("qa_fraction", "QA fraction", 1.125f, 0f, 1.125f, 0.5f));\n'
+        '            addListener(key -> {\n'
+        '                if (KEY_ENABLED.equals(key) && !getBool(KEY_ENABLED) && !FEATURES.containsKey("qa_late"))\n'
+        '                    register(Feature.bool("qa_late", "Late QA toggle", true));\n'
+        '            });\n            initialized = true;'))
     run(copy / "gradlew", ":app:assembleRelease", cwd=copy)
     release = copy / "app/build/outputs/apk/release/app-release.apk"
     run(sys.executable, ROOT / "tools/package-lspatch.py", "--module", release,

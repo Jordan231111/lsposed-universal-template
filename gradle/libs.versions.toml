@@ -1,5 +1,5 @@
 [versions]
-agp = "9.5.1"
+agp = "9.5.3"
 libxposedApi = "102.0.0"
 shadowhook = "2.0.1"
 androidxAnnotation = "1.11.0"
