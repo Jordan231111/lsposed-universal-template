@@ -1,4 +1,9 @@
-# Frida reconnaissance
+# Optional instrumentation on a test device
+
+[Documentation map](README.md) · [Verification](VALIDATION.md)
+
+This guide is for a separate diagnostic session on an authorized app. Ordinary module builds,
+the menu and the local [app record](APP_RECORD.md) work without a running instrumentation service.
 
 Use compatible Frida host, device runtime and Java bridge versions for the test process. The agent uses the Frida 17 module-instance API.
 

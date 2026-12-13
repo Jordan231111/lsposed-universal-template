@@ -1,52 +1,30 @@
 #!/usr/bin/env python3
 """Build an owned two-APK host and a uniquely configured module; package without touching apps."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
 import zipfile
 from android_toolchain import Toolchain
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from shared_signing import NAMES, signing_environment
-
-
-def fixture_signing(directory):
-    if any(os.environ.get(name) for name in NAMES):
-        raise ValueError("Clear shared signing variables before selecting a disposable fixture key")
-    key = directory / "fixture.p12"
-    password = secrets.token_urlsafe(24)
-    env = {**os.environ, "TEMPLATE_KS_PATH": str(key), "TEMPLATE_KS_PASS": password,
-           "TEMPLATE_KEY_PASS": password, "TEMPLATE_KEY_ALIAS": "fixture"}
-    options = ["-keystore", str(key), "-storetype", "PKCS12", "-storepass:env", "TEMPLATE_KS_PASS",
-               "-alias", "fixture"]
-    subprocess.run(["keytool", "-genkeypair", "-noprompt", *options, "-keyalg", "RSA", "-keysize", "2048",
-                    "-validity", "1", "-dname", "CN=Disposable Device Fixture"], env=env, check=True, capture_output=True)
-    cert = subprocess.check_output(["keytool", "-exportcert", *options], env=env)
-    env["TEMPLATE_CERT_SHA256"] = hashlib.sha256(cert).hexdigest()
-    return env
+from shared_signing import signing_environment
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New directory for this isolated QA build")
-    parser.add_argument("--test-signing", action="store_true", help="Use a disposable key for this fixture build")
     parser.add_argument("--java-only", action="store_true", help="Build the Java-only module and host")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="template-fixture-key-") as directory:
-        signing = fixture_signing(Path(directory)) if args.test_signing else signing_environment()
-        build(args.output.resolve(), signing, args.java_only, args.test_signing)
+    build(args.output.resolve(), signing_environment(), args.java_only)
 
 
-def build(work, signing, java_only=False, test_signing=False):
+def build(work, signing, java_only=False):
     work.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:12]
     package = "org.template.audit.run" + run_id
@@ -148,8 +126,6 @@ public final class MainActivity extends Activity {
             skipped.add(work.name)
         return skipped
     shutil.copytree(ROOT, copy, ignore=ignore)
-    if test_signing:
-        (copy / "gradle/signing-certificate.sha256").write_text(signing["TEMPLATE_CERT_SHA256"] + "\n")
     run(sys.executable, copy / "tools/configure-template.py", "--package", module, "--name", "Template QA",
         "--target", host, "--author", "Fixture", "--native-lib", "qa_runtime")
     extension = copy / "app/src/main/java" / module.replace(".", "/") / "ModuleFeatures.java"

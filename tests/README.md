@@ -3,25 +3,39 @@
 Tests, doubles, QA libraries and captures are outside the Android source sets. Nothing in this
 directory is linked into the release module. No real game features are installed by these tests.
 
+[Documentation map](../docs/README.md) · [Signing](../SIGNING.md) · [Troubleshooting](../docs/VALIDATION.md#troubleshooting)
+
 ## Host contracts
 
-Run `python3 -m unittest discover -s tests -v` from the repository root. Requirements: Python 3.11+,
+Run `python3 -m unittest discover -s tests -v` from the repository root with Python 3.11+,
 JDK 21, Node.js and Clang++ with AddressSanitizer/UndefinedBehaviorSanitizer. No emulator or Frida
-server is needed. Set `TEMPLATE_TEST_ROOT` to a configured copy to exercise its renamed sources.
+server is needed. Run discovery inside a configured copy to exercise its renamed sources.
+You can also set `TEMPLATE_TEST_ROOT` to the absolute path of that copy when running this checkout's tests.
 
 The tests compile production Java implementations against small framework doubles and the actual
 C++ IL2CPP core against an opaque synthetic runtime. Scanner function bodies are extracted
 verbatim for portable sanitizer checks. Other checks exercise public configure/ELF/packaging
-commands, Frida agent ownership and current APIs, and compiled documentation examples/local links.
-These contracts complement real Android tests; doubles do not establish device compatibility.
+commands, preset values, settings contention, mixed engine evidence, deferred cleanup, documentation examples and links.
+Verify device compatibility separately on Android.
 
-Build both native ABIs and run both lint variants:
+The following commands build both native ABIs, run lint and verify both APKs.
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
+python3 tests/device/check_module_apks.py --java-only false
 ```
 
 Builds use the shared identity in [SIGNING.md](../SIGNING.md).
+
+## Isolated menu input
+
+Use a dedicated Android device or emulator with API 29 or later and enough landscape space for the panel. The test builds a unique standalone host with the shared signer and the real menu classes. It enables isolated windows only in its temporary copy, installs the host, checks input and removes the host afterward. It does not need a separate app APK or a module loader.
+
+```sh
+python3 tests/device/check_overlay_input.py --device DEVICE_SERIAL
+```
+
+The host counts touch events before child dispatch. Menu interactions must leave that count at zero, and an outside tap must raise it to one. Checks include numeric presets, drag, hide and reopen, Activity replacement and window cleanup. The test uses the platform window inspector. The module itself still targets Android 9 and later.
 
 ## Owned native fixtures
 
@@ -59,8 +73,10 @@ lifetime stable during instrumentation; a debugger is not a crash isolation boun
 
 ## Embedded APK integration
 
+This optional sample is a small Android app for exercising the default decor menu. It signs the sample and module with the shared identity and needs a new output directory per run. The builder creates artifacts only. Installing and running the checker are separate steps. Use ordinary Python with assertions enabled.
+
 ```sh
-python3 tests/device/build_embedded_fixture.py --test-signing --output artifacts/owned-qa
+python3 tests/device/build_embedded_fixture.py --output artifacts/owned-qa
 # Install every APK inside artifacts/owned-qa/fixture.apks together with SAI, or extract and use adb install-multiple.
 python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
   --fixture artifacts/owned-qa/fixture.json
@@ -68,9 +84,8 @@ python3 tests/device/check_embedded_fixture.py --device DEVICE_SERIAL \
 
 The builder creates a random package identity, an owned ARM64 native/Java host plus a configuration
 split, and an isolated configured module copy. Its native adapter hooks the host's exported test
-function through the normal feature runtime. The test-signing option
-generates and discards a key for this run. Add `--java-only` to build a Java-only host and module.
-Run the same checker on either fixture. Omit `--test-signing` to verify a configured distribution identity.
+function through the normal feature runtime. Add `--java-only` to build a Java-only host and module.
+Run the same checker on either fixture.
 The fixture uses the delivery packager and checks its final embedded bytes. The UI checker reads
 the visible settings after a cold restart using ordinary ADB. It also verifies live native settings,
 dependency gating, original-function restoration, exact entry,

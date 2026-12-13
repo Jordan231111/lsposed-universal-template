@@ -8,13 +8,14 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "device"))
+ROOT = Path(os.environ.get("TEMPLATE_TEST_ROOT", Path(__file__).resolve().parents[1])).resolve()
+sys.path.insert(0, str(ROOT / "tests/device"))
 from android_toolchain import Toolchain
 
 
 class DeviceToolchainTests(unittest.TestCase):
     def test_failed_process_description_releases_the_session(self):
-        path = Path(__file__).resolve().parent / "device/audit_il2cpp.py"
+        path = ROOT / "tests/device/audit_il2cpp.py"
         spec = importlib.util.spec_from_file_location("fixture_probe", path)
         probe = importlib.util.module_from_spec(spec)
         frida = Mock()

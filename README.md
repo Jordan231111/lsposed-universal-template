@@ -1,91 +1,79 @@
 # LSPosed Universal Template
 
-Add a floating debug menu to an Android 9+ app or game you’re authorized to test. The
-template remembers your switches and sliders. Your Java or C++ code decides what they do.
+Build an Android module with a floating settings menu for an app you own or have permission to mod. The template handles package scope, saved preferences, Activity changes and optional native startup. Your module supplies the behavior behind each control.
 
-[Try the demo](#try-the-demo) · [Build for your app](#build-for-your-app) · [Add a control](#add-a-control) · [Explore capabilities](#capabilities-and-entry-points)
+[First module](#build-your-first-module) · [Add a setting](#add-a-setting) · [Unreal Engine](docs/ENGINE_UNREAL.md) · [All guides](docs/README.md)
 
-## Try the demo
+## What you need
 
-Use **Python 3.11+** and **JDK 21**. In Android Studio’s SDK Manager, install **Android SDK
-Platform 37** and **Build Tools 37.0.0**. [SDK setup](https://developer.android.com/tools/sdkmanager)
+- **The app APK you're modding**, including its splits when present. A matching dump is optional. [Keep track of your inputs](docs/APP_RECORD.md).
+- **Python 3.11+, JDK 21, Android SDK Platform 37 and Build Tools 37.0.0.** Set `ANDROID_HOME` or configure `sdk.dir` in `local.properties`. [Android SDK setup](https://developer.android.com/tools/sdkmanager)
+- **The shared signing profile** for `jordan-modules`. Debug and release APKs use the same certificate. [Signing setup](SIGNING.md)
 
-Clone this repository. From the folder containing `gradlew`, build a non-root demo app
-with a disposable test key.
+The module supports Android 9 (API 28) and later. For the menu and Java callbacks, start with the Java-only build. For C++, also install the NDK and CMake versions pinned in [app/build.gradle.kts](app/build.gradle.kts). The native build targets ARM64 and ARM32.
+
+## Build your first module
+
+Run these commands from a copy of the template, in the directory containing `gradlew`. Save any local changes first. The configuration command renames sources in place.
+
+**1. Name the module and select the app.** `--package` identifies your new module. `--target` identifies the app where the menu should appear. They must differ. Repeat `--target` for additional apps.
 
 ```sh
-python3 tests/device/build_embedded_fixture.py --java-only --test-signing \
-  --output artifacts/demo
+python3 tools/configure-template.py \
+  --package com.example.readertools --name "Reader Tools" \
+  --target com.example.reader --author "Your Name"
 ```
 
-Copy `artifacts/demo/fixture.apks` to your phone and install it with Split APKs Installer
-(SAI). [Get SAI](https://github.com/Aefyr/SAI)
+The tool updates Java paths, Gradle, JNI names and module metadata together. Only the main process is selected by default. [Configuration options](tools/README.md#configure-a-module)
 
-Open **Template QA Host**, tap the **Nyx** bubble and change **Example multiplier**.
-Force-stop and reopen the app to see your saved value.
+**2. Build the module.** Choose one command. Both write `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Build for your app
+```sh
+# Java only
+./gradlew -Ptemplate.javaOnly=true :app:assembleDebug
 
-1. **Choose the app.** Give `--package` a unique ID for your module. Set `--target` to the
-   application ID of the app that should show the menu. Repeat `--target` for more apps.
+# Java and C++
+./gradlew :app:assembleDebug
+```
 
-   ```sh
-   python3 tools/configure-template.py \
-     --package com.example.readertools --name "Reader Tools" \
-     --target com.example.reader --author "Your Name"
-   ```
+**3. Load it in the app.**
 
-2. **Build a test APK.** Use the Java-only build for the menu and Java callbacks.
+| Environment | Next step |
+| --- | --- |
+| Rooted, [Vector 2.2](https://github.com/JingMatrix/Vector) | Install the module APK. Enable the module for the app in Vector. Restart the app. |
+| Non-root, LSPatch 1.2 | Follow the [bundle guide](docs/LSPATCH_NONROOT.md) with the original app APKs. Install the resulting bundle. |
 
-   ```sh
-   ./gradlew -Ptemplate.javaOnly=true -Ptemplate.localTestSigning=true \
-     :app:assembleDebug
-   ```
+**4. Check the result.** Open the app you're modding. Tap **Nyx**, change **Example multiplier**, close the panel, then reopen the app after a cold restart. The saved number should return. The example demonstrates persistence. It has no effect on the app until you connect it to behavior.
 
-   For **native C++**, install NDK `30.0.16248370` and CMake `4.1.2` through SDK Manager.
-   Omit `-Ptemplate.javaOnly=true` to build for ARM32 and ARM64.
+## Add a setting
 
-3. **Load the module.** Both options use modern libxposed API 102.
-
-   - **Rooted · Vector 2.2** — Install `app/build/outputs/apk/debug/app-debug.apk`, enable
-     **Reader Tools** for your target in Vector, then force-stop and reopen the target. [Vector](https://github.com/JingMatrix/Vector)
-   - **Non-rooted · LSPatch 1.2** — Package a release-signed module with the target’s
-     original APKs and install the resulting `.apks` with SAI. [Non-root bundle guide](docs/LSPATCH_NONROOT.md)
-
-**For distribution**, sign every module with **`jordan-modules`**. Run
-`./gradlew :app:assembleRelease` with the shared profile at
-`~/.android/signing/jordan-modules.json`. Add `-Ptemplate.javaOnly=true` for a Java-only
-release. [Signing setup and fingerprint](SIGNING.md) · [License](LICENSE)
-
-## Add a control
-
-To log app launches when a switch is on, replace these two methods in [ModuleFeatures.java](app/src/main/java/com/template/lsposed/ModuleFeatures.java).
+In [ModuleFeatures.java](app/src/main/java/com/template/lsposed/ModuleFeatures.java), add this line inside `register()`. The link follows the Java package when you configure the template.
 
 ```java
-public static void register() {
-    FeatureRegistry.register(
-            FeatureRegistry.Feature.bool("log_start", "Log app starts", false));
-}
+FeatureRegistry.register(FeatureRegistry.Feature.choice(
+        "text_scale", "Text scale", 1f, "x", 0.75f, 1f, 1.25f, 1.5f));
+```
 
-public static void onApplicationReady(Context app) {
-    if (FeatureState.isEnabled() && FeatureRegistry.getBool("log_start")) {
-        android.util.Log.i("ReaderTools", "Started " + app.getPackageName());
-    }
+Rebuild and update the module or bundle. Tap the text scale label to pick a preset. Selecting **1.25x** publishes `1.25` to Java and native settings. The suffix is for display.
+
+Read the setting when your own UI renders. This example returns the original scale when the module is disabled.
+
+```java
+public static float textScale() {
+    return FeatureState.isEnabled() ? FeatureRegistry.getFloat("text_scale") : 1f;
 }
 ```
 
-Update the installed module (Vector) or rebuild and reinstall the bundle (LSPatch).
-Turn on **Log app starts** and restart the target. For the example app, Logcat will show
-`ReaderTools: Started com.example.reader`.
+[Switches, sliders and presets](docs/MOD_MENU_STYLE.md) · [Feature lifecycle](docs/FEATURE_ADAPTERS.md) · [Troubleshooting](docs/VALIDATION.md#troubleshooting)
 
-## Capabilities and entry points
+## Where to go next
 
-| I want to… | Start here |
+| Task | Guide |
 | --- | --- |
-| Select target packages and processes | [Template settings](app/src/main/java/com/template/lsposed/TemplateConfig.java) |
-| Add switches, integer controls or stepped sliders | [Feature registry](app/src/main/java/com/template/lsposed/FeatureRegistry.java) · [Menu controls](docs/MOD_MENU_STYLE.md) |
-| Run Java code at package load or after settings load | [Lifecycle callbacks](docs/FEATURE_ADAPTERS.md#integration-points) |
-| Group native features by dependency or wait for a library | [C++ entry point](app/src/main/cpp/module_features.cpp) · [Feature groups](docs/FEATURE_ADAPTERS.md) · [ShadowHook](docs/SHADOWHOOK_NOTES.md) |
-| Read Unity metadata or integrate another engine | [IL2CPP helpers](docs/ENGINE_IL2CPP.md) · [Engine guides](docs/ENGINE_NATIVE_WORKFLOWS.md) |
-| Inspect ELF files, loaded classes or libraries | [Host tools](tools/README.md) · [Frida agent](docs/FRIDA_EMULATOR_QUICKSTART.md) |
-| Test a change on a computer or device | [Test commands and fixtures](tests/README.md) |
+| Understand startup and find the right source file | [Architecture and documentation map](docs/README.md) |
+| Work with an Unreal app | [Unreal Engine 4 and 5](docs/ENGINE_UNREAL.md) |
+| Work with Unity or another runtime | [IL2CPP](docs/ENGINE_IL2CPP.md) · [Engine overview](docs/ENGINE_NATIVE_WORKFLOWS.md) |
+| Verify a build or try the optional sample app | [Validation](docs/VALIDATION.md) · [Test fixtures](tests/README.md) |
+| Prepare a change | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
+
+The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).

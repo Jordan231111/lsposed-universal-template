@@ -189,6 +189,26 @@ int main(int argc, char** argv) {
         check(f.handles.empty() && f.freed == 2, "Roots release exactly once");
         f.fail_root = true;
         check(!runtime.string("failure"), "Root allocation failure must be reported");
+    } else if (test == "deferred_release") {
+        auto first = runtime.retain(f.instance);
+        auto second = runtime.retain(f.error);
+        f.fail_attach = true;
+        first = std::move(second);
+        first.reset();
+        check(!first.retained() && !second.retained() && f.handles.size() == 2 && !f.freed,
+              "Failed attachment must defer ownership");
+        f.fail_attach = false;
+        { auto thread = runtime.attach(); check(bool(thread), "Attachment did not recover"); }
+        check(f.freed == 2 && f.handles.empty(), "Deferred releases must drain exactly once");
+        auto old = runtime.retain(f.instance);
+        f.fail_attach = true;
+        old.reset();
+        runtime.invalidate();
+        f.fail_attach = false;
+        require(runtime.bind(f.environment()));
+        runtime.confirm_initialized();
+        auto fresh = runtime.retain(f.instance);
+        check(f.freed == 2 && fresh.get() == f.instance, "Release crossed a runtime lifetime");
     } else if (test == "lifetime") {
         auto root = runtime.retain(f.instance);
         auto field = require(runtime.find_field(player, "Count", "System.Int64", false));

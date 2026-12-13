@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shared_signing import signing_environment
+from shared_signing import signer_digest, signing_environment
 import re
 import shutil
 import subprocess
@@ -36,12 +36,7 @@ def run(*arguments, env=None):
 
 def signer(path):
     output = run("apksigner", "verify", "--min-sdk-version", "28", "--verbose", "--print-certs", path)
-    certificates = set(re.findall(
-        r"^(?:Signer #\d+|V\d+(?:\.\d+)* Signer):? certificate SHA-256 digest: ([0-9a-f]{64})\s*$",
-        output, re.M))
-    if re.findall(r"^Number of signers: (\d+)\s*$", output, re.M) != ["1"] or len(certificates) != 1:
-        raise ValueError(f"Expected one signing certificate: {Path(path).name}")
-    return certificates.pop()
+    return signer_digest(output, path)
 
 
 def apk_identity(path):

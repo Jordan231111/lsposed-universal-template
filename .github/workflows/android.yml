@@ -39,41 +39,29 @@ jobs:
       - name: Check host regressions and documentation examples
         run: python3 -m unittest discover -s tests -v
 
-      - name: Select push signing identity
-        id: signing
-        if: github.event_name != 'pull_request'
+      - name: Verify the shared signing identity
+        if: github.event_name == 'push'
         env:
           TEMPLATE_KS_BASE64: ${{ secrets.TEMPLATE_KS_BASE64 }}
           TEMPLATE_KS_PASS: ${{ secrets.TEMPLATE_KS_PASS }}
           TEMPLATE_KEY_ALIAS: ${{ secrets.TEMPLATE_KEY_ALIAS }}
           TEMPLATE_KEY_PASS: ${{ secrets.TEMPLATE_KEY_PASS }}
           TEMPLATE_CERT_SHA256: ${{ vars.TEMPLATE_CERT_SHA256 }}
-        run: python3 tools/setup_shared_signing.py --ci-test-if-unconfigured
+        run: python3 tools/setup_shared_signing.py
 
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
       - name: Build and lint Java-only and native APKs
-        env:
-          SIGNING_OPTION: ${{ (github.event_name == 'pull_request' || steps.signing.outputs.test_signing == 'true') && '-Ptemplate.localTestSigning=true' || '' }}
+        if: github.event_name == 'push'
         run: |
           for java_only in true false; do
-            ./gradlew $SIGNING_OPTION "-Ptemplate.javaOnly=$java_only" \
+            ./gradlew "-Ptemplate.javaOnly=$java_only" \
               :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease \
               --stacktrace --warning-mode all
-            python3 - "$java_only" <<'PY'
-          import sys, zipfile
-          from pathlib import Path
-          java_only = sys.argv[1] == "true"
-          for variant in ("debug", "release"):
-              apk = Path(f"app/build/outputs/apk/{variant}/app-{variant}.apk")
-              with zipfile.ZipFile(apk) as archive:
-                  abis = {n.split("/")[1] for n in archive.namelist() if n.startswith("lib/") and n.endswith(".so")}
-              if bool(abis) == java_only:
-                  sys.exit(f"Unexpected native payload in {apk}: {abis}")
-          PY
+            python3 tests/device/check_module_apks.py --java-only "$java_only"
           done
 
       - name: Remove staged signing key
-        if: always()
+        if: always() && github.event_name == 'push'
         run: rm -f "$RUNNER_TEMP/shared-android-signing.p12"

@@ -30,6 +30,6 @@ class Il2CppTests(unittest.TestCase):
 
 for case in ("missing_api", "readiness", "failed_rebind", "retired_during_bind", "late_assembly", "assembly_nested", "threads",
              "signatures", "inheritance", "primitive_fields", "reference_fields", "enum_fields",
-             "static_initializer", "invocation", "roots", "lifetime", "calibration",
+             "static_initializer", "invocation", "roots", "deferred_release", "lifetime", "calibration",
              "calibration_failures", "native_abi"):
     setattr(Il2CppTests, "test_" + case, lambda self, case=case: self.run_case(case))

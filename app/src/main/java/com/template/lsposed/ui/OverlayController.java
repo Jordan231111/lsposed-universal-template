@@ -22,6 +22,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -56,6 +57,7 @@ public final class OverlayController {
     private View panelView;
     private View panelDragHandle;
     private OverlayDrag tagDrag, panelDrag;
+    private OverlayWindow tagWindow, panelWindow;
     private TextView panelStats;
     private TextView panelTitle, panelSubtitle;
     private PanelUpdates panelListener;
@@ -121,9 +123,15 @@ public final class OverlayController {
             overlayRoot = root;
             root.getViewTreeObserver().addOnGlobalLayoutListener(windowLayout);
         }
-        if (tagView == null || tagView.getParent() != root) {
+        if (TemplateConfig.ISOLATE_OVERLAY_INPUT &&
+                (root.getWindowToken() == null || root.getWidth() == 0 || root.getHeight() == 0)) return;
+        if (tagView == null || (tagWindow == null && tagView.getParent() != root)) {
             clearOverlayViews();
             showOverlay(target);
+            return;
+        }
+        if (tagWindow != null) {
+            syncGeometry();
             return;
         }
         if (panelView != null && panelView.getParent() != root) {
@@ -146,14 +154,16 @@ public final class OverlayController {
             densityDpi = config.densityDpi;
             fontScale = config.fontScale;
             tagView = buildTagView();
-            tagDrag = new OverlayDrag(tagView, tagView, bounds, true, bubblePosition);
-            updateTagAppearance();
-            tagView.setOnApplyWindowInsetsListener((view, insets) -> {
-                syncGeometry();
-                return insets;
-            });
-            attachChild(tagView, dp(48), dp(48));
+            if (!TemplateConfig.ISOLATE_OVERLAY_INPUT) {
+                tagDrag = new OverlayDrag(tagView, tagView, bounds, true, bubblePosition);
+                tagView.setOnApplyWindowInsetsListener((view, insets) -> {
+                    syncGeometry();
+                    return insets;
+                });
+                attachChild(tagView, dp(48), dp(48));
+            }
             syncGeometry();
+            if (tagDrag != null) updateTagAppearance();
             if (TemplateConfig.VERBOSE_LOGS) {
                 Log.i(TemplateConfig.LOG_TAG, "Overlay attached to " + target.getClass().getName());
             }
@@ -201,10 +211,21 @@ public final class OverlayController {
 
     private void openPanel() {
         if (hidden || panelView != null || overlayRoot == null || bounds.isEmpty()) return;
-        panelView = buildPanelView();
-        panelDrag = new OverlayDrag(panelDragHandle, panelView, bounds, false, panelPosition);
-        attachChild(panelView, panelWidth(), panelSize(bounds.height(), 600));
-        features.restoreScroll(firstFeature, firstOffset);
+        try {
+            panelView = buildPanelView();
+            int width = panelWidth(), height = panelSize(bounds.height(), 600);
+            if (TemplateConfig.ISOLATE_OVERLAY_INPUT) {
+                panelWindow = new OverlayWindow(attachedActivity.getWindowManager(), overlayRoot, panelDragHandle,
+                        panelView, bounds, false, panelPosition, width, height);
+            } else {
+                panelDrag = new OverlayDrag(panelDragHandle, panelView, bounds, false, panelPosition);
+                attachChild(panelView, width, height);
+            }
+            features.restoreScroll(firstFeature, firstOffset);
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException unavailable) {
+            closePanel();
+            if (TemplateConfig.VERBOSE_LOGS) Log.e(TemplateConfig.LOG_TAG, "Panel attach failed", unavailable);
+        }
     }
 
     private void hideMenu() {
@@ -282,6 +303,10 @@ public final class OverlayController {
         list.addFooterView(stats, null, false);
         features = new OverlayFeatures(list, initialColumns(panelWidth()), this::editNumber);
         list.setAdapter(features);
+        if (TemplateConfig.ISOLATE_OVERLAY_INPUT) {
+            OverlayFeatures adapter = features;
+            list.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> adapter.fitToList());
+        }
         root.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
         LinearLayout row = new LinearLayout(attachedActivity);
@@ -336,6 +361,18 @@ public final class OverlayController {
     private void editNumber(FeatureRegistry.Feature feature) {
         Activity activity = currentActivity != null ? currentActivity : attachedActivity;
         if (activity == null || activity.isFinishing()) return;
+        if (feature.hasChoices()) {
+            CharSequence[] labels = new CharSequence[feature.choiceCount()];
+            for (int i = 0; i < labels.length; i++) labels[i] = feature.formatValue(feature.choiceAt(i));
+            int selected = feature.choiceIndex(FeatureRegistry.getFloat(feature.key));
+            AlertDialog editor = new AlertDialog.Builder(activity).setTitle(feature.label)
+                    .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                        FeatureRegistry.setFloat(feature.key, feature.choiceAt(which));
+                        dialog.dismiss();
+                    }).setNegativeButton("Cancel", null).create();
+            showEditor(editor);
+            return;
+        }
         EditText input = new EditText(activity);
         input.setSingleLine(true);
         input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -352,13 +389,17 @@ public final class OverlayController {
                         Toast.makeText(activity, "Enter a finite number", Toast.LENGTH_SHORT).show();
                     }
                 }).create();
-        inputDialog = editor;
-        editor.setOnDismissListener(dialog -> { if (inputDialog == editor) inputDialog = null; });
-        editor.show();
+        showEditor(editor);
         input.requestFocus();
         input.selectAll();
         if (editor.getWindow() != null) editor.getWindow().setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+    }
+
+    private void showEditor(AlertDialog editor) {
+        inputDialog = editor;
+        editor.setOnDismissListener(dialog -> { if (inputDialog == editor) inputDialog = null; });
+        editor.show();
     }
 
     private final class PanelUpdates implements FeatureRegistry.Listener, Runnable {
@@ -399,8 +440,10 @@ public final class OverlayController {
             firstOffset = features.firstOffset();
             features = null;
         }
-        if (panelView != null) FeatureRegistry.commit();
-        detachFromParent(panelView);
+        if (panelView != null) FeatureRegistry.commitAsync();
+        if (panelWindow != null) panelWindow.close();
+        else detachFromParent(panelView);
+        panelWindow = null;
         panelView = null;
         panelDrag = null;
         panelDragHandle = null;
@@ -510,18 +553,36 @@ public final class OverlayController {
         if (bounds.left != left || bounds.top != top || bounds.right != right || bounds.bottom != bottom) {
             bounds.set(left, top, right, bottom);
             int tagSize = Math.min(dp(48), Math.min(bounds.width(), bounds.height()));
-            resize(tagView, tagSize, tagSize);
-            if (tagDrag != null) tagDrag.place();
+            if (TemplateConfig.ISOLATE_OVERLAY_INPUT) {
+                if (tagSize == 0) {
+                    clearOverlayViews();
+                    return;
+                }
+                if (tagWindow == null) {
+                    tagWindow = new OverlayWindow(attachedActivity.getWindowManager(), root, tagView, tagView,
+                            bounds, true, bubblePosition, tagSize, tagSize);
+                    tagDrag = tagWindow.drag;
+                } else {
+                    tagWindow.resize(tagSize, tagSize);
+                }
+            } else {
+                resize(tagView, tagSize, tagSize);
+                if (tagDrag != null) tagDrag.place();
+            }
             if (panelView != null) {
                 int width = panelWidth(), height = panelSize(bounds.height(), 600);
                 spacePanel(panelView, width, height);
-                resize(panelView, width, height);
-                panelDrag.place();
+                if (panelWindow != null) {
+                    panelWindow.resize(width, height);
+                } else {
+                    resize(panelView, width, height);
+                    panelDrag.place();
+                }
             } else if (panelWanted) {
                 openPanel();
             }
         }
-        if (features != null) features.fitToList();
+        if (features != null && panelWindow == null) features.fitToList();
     }
 
     private void attachChild(View child, int width, int height) {
@@ -556,7 +617,9 @@ public final class OverlayController {
         mainHandler.removeCallbacks(scaleUpdate);
         scaleUpdatePending = false;
         closePanel();
-        detachFromParent(tagView);
+        if (tagWindow != null) tagWindow.close();
+        else detachFromParent(tagView);
+        tagWindow = null;
         tagView = null;
         tagDrag = null;
         bounds.setEmpty();

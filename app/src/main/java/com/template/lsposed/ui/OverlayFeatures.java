@@ -18,6 +18,7 @@ import android.widget.TextView;
 
 import com.template.lsposed.FeatureRegistry;
 import com.template.lsposed.FeatureRegistry.Feature;
+import com.template.lsposed.TemplateConfig;
 
 import java.util.List;
 import java.util.function.Consumer;
@@ -175,7 +176,10 @@ final class OverlayFeatures extends BaseAdapter {
             refresh();
         }
         @Override void refresh() {
-            String text = FeatureRegistry.getBool(feature.key) ? "ON" : "OFF";
+            boolean available = TemplateConfig.ENABLE_NATIVE_SHADOWHOOK
+                    || !FeatureRegistry.KEY_NATIVE_HOOKS.equals(feature.key);
+            if (toggle.isEnabled() != available) toggle.setEnabled(available);
+            String text = !available ? "N/A" : FeatureRegistry.getBool(feature.key) ? "ON" : "OFF";
             if (!TextUtils.equals(toggle.getText(), text)) toggle.setText(text);
         }
     }
@@ -209,20 +213,22 @@ final class OverlayFeatures extends BaseAdapter {
                     if (fromUser) FeatureRegistry.previewFloat(feature.key, valueAt(progress));
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-                @Override public void onStopTrackingTouch(SeekBar seekBar) { FeatureRegistry.commit(); }
+                @Override public void onStopTrackingTouch(SeekBar seekBar) { FeatureRegistry.commitAsync(); }
             });
         }
         private int positionOf(float value) {
+            if (feature.hasChoices()) return feature.choiceIndex(value);
             if (value <= feature.min) return 0;
             if (value >= feature.max) return bar.getMax();
             return (int) Math.round(((double) value - feature.min) / step);
         }
         private float valueAt(int position) {
+            if (feature.hasChoices()) return feature.choiceAt(position);
             return position == bar.getMax() ? feature.max : (float) (feature.min + position * step);
         }
         private void stepBy(int direction) {
             float current = FeatureRegistry.getFloat(feature.key);
-            if (feature.step == 0) {
+            if (!feature.hasChoices() && feature.step == 0) {
                 FeatureRegistry.setFloat(feature.key, (float) (current + direction * step));
                 return;
             }
@@ -242,7 +248,8 @@ final class OverlayFeatures extends BaseAdapter {
             if (feature != f) {
                 feature = f;
                 step = f.step > 0 ? f.step : ((double) f.max - f.min) / 1000;
-                bar.setMax((int) Math.ceil(((double) f.max - f.min) / step));
+                bar.setMax(f.hasChoices() ? f.choiceCount() - 1
+                        : (int) Math.ceil(((double) f.max - f.min) / step));
                 minus.setContentDescription("Decrease " + f.label);
                 plus.setContentDescription("Increase " + f.label);
                 displayed = Float.NaN;
@@ -253,7 +260,7 @@ final class OverlayFeatures extends BaseAdapter {
             float value = FeatureRegistry.getFloat(feature.key);
             if (Float.compare(value, displayed) == 0) return;
             displayed = value;
-            String text = feature.label + ": " + Float.toString(value);
+            String text = feature.label + ": " + feature.formatValue(value);
             label.setText(text);
             label.setContentDescription("Edit " + text);
             bar.setContentDescription(text);

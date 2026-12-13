@@ -53,6 +53,6 @@ public final class FeatureState {
                 getMultiplier(),
                 engineLabel,
                 nativeInstallAttempts.get(),
-                lastMessage);
+                lastMessage) + (FeatureRegistry.hasSaveFailure() ? "\nSettings not saved. Check storage and retry." : "");
     }
 }

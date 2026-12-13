@@ -1,5 +1,7 @@
 # ShadowHook integration
 
+[Documentation map](README.md) · [Verification](VALIDATION.md)
+
 The template pins ShadowHook 2.0.1 through Maven Prefab and links `shadowhook::shadowhook`.
 The supported native process ABIs are ARM32 and ARM64. API 102/Vector/LSPatch versions are separate
 from the module's ShadowHook version. No demonstration hooks or byte patches are installed.

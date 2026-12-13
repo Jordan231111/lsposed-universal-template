@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -94,6 +95,10 @@ struct State {
     Environment environment;
     // Each lifetime passes through unbound (00), bound (10), then initialized (11).
     std::atomic<std::uint64_t> lifecycle{0};
+    struct Handle { std::uint64_t generation; std::uintptr_t value; };
+    std::mutex release_mutex;
+    std::list<Handle> deferred;
+    std::atomic<bool> pending_release{false};
 };
 
 struct Class { void* handle{}; std::shared_ptr<State> state; std::uint64_t generation{}; };
@@ -132,13 +137,14 @@ public:
     Root(Root&& other) noexcept;
     Root& operator=(Root&& other) noexcept;
     void* get() const;
-    bool retained() const { return handle_ != 0; }
+    bool retained() const { return !handle_.empty(); }
     void reset();
 private:
     friend class Runtime;
     std::shared_ptr<State> state_;
-    std::uintptr_t handle_{};
-    std::uint64_t generation_{};
+    // Zero or one node. On attachment failure the destructor can transfer it
+    // to the runtime without allocating or calling a managed API.
+    std::list<State::Handle> handle_;
 };
 
 struct Invocation {

@@ -35,7 +35,8 @@ class JavaContractTests(unittest.TestCase):
             raise AssertionError(result.stderr)
 
     def run_case(self, case):
-        result = subprocess.run(["java", "-cp", str(self.classes), "ContractChecks", case],
+        result = subprocess.run(["java", "-Djava.io.tmpdir=" + str(self.classes),
+                                 "-cp", str(self.classes), "ContractChecks", case],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -48,8 +49,9 @@ class JavaContractTests(unittest.TestCase):
 for case in ("hook_retry", "hook_once", "native_snapshot", "shared_settings", "nan_write", "infinite_write",
              "malformed_bool", "nan_load", "precision_roundtrip", "bounded_load", "finite_clamp",
              "integer_steps", "atomic_parse", "late_registration", "narrowed_bounds", "preview_commit", "late_context",
-             "process_scope", "engine_java", "engine_native", "engine_javascript", "engine_react", "engine_unity_split",
-             "engine_late_split"):
+             "storage_retry", "late_edit", "busy_storage", "numeric_choices", "process_scope",
+             "engine_java", "engine_native", "engine_javascript", "engine_react", "engine_unity_split",
+             "engine_late_split", "engine_ue4", "engine_unreal_split", "engine_mixed"):
     setattr(JavaContractTests, "test_" + case, lambda self, case=case: self.run_case(case))
 
 

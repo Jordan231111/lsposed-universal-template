@@ -5,8 +5,11 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 
-/** Moves one decor child within the usable window, independently of the host's layout pass. */
+/** Keeps one control inside the usable window, including after a resize. */
 final class OverlayDrag implements View.OnTouchListener {
+    interface Placement { void moveTo(float x, float y); }
+    private final Placement placement;
+    private float placedX, placedY;
     private final View child;
     private final Rect bounds;
     private final boolean bubble;
@@ -19,6 +22,14 @@ final class OverlayDrag implements View.OnTouchListener {
     private boolean movementEnabled = true;
 
     OverlayDrag(View handle, View child, Rect bounds, boolean bubble, Position position) {
+        this(handle, child, bounds, bubble, position, (x, y) -> {
+            child.setX(x);
+            child.setY(y);
+        });
+    }
+
+    OverlayDrag(View handle, View child, Rect bounds, boolean bubble, Position position, Placement placement) {
+        this.placement = placement;
         this.child = child;
         this.bounds = bounds;
         this.bubble = bubble;
@@ -31,9 +42,13 @@ final class OverlayDrag implements View.OnTouchListener {
     void setMovementEnabled(boolean enabled) { movementEnabled = enabled; }
 
     void place() {
-        if (bounds.isEmpty() || child.getWidth() == 0 || child.getHeight() == 0) return;
-        int spanX = Math.max(0, bounds.width() - child.getWidth());
-        int spanY = Math.max(0, bounds.height() - child.getHeight());
+        place(child.getWidth(), child.getHeight());
+    }
+
+    void place(int width, int height) {
+        if (bounds.isEmpty() || width <= 0 || height <= 0) return;
+        int spanX = Math.max(0, bounds.width() - width);
+        int spanY = Math.max(0, bounds.height() - height);
         float x = spanX * 0.5f, y = spanY * 0.5f;
         if (bubble) {
             float density = child.getResources().getDisplayMetrics().density;
@@ -41,8 +56,14 @@ final class OverlayDrag implements View.OnTouchListener {
             if (child.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) x = spanX - x;
             y = Math.min(spanY, Math.round(120 * density));
         }
-        child.setX(bounds.left + (Float.isNaN(position.x) ? x : position.x * spanX));
-        child.setY(bounds.top + (Float.isNaN(position.y) ? y : position.y * spanY));
+        placeAt(bounds.left + (Float.isNaN(position.x) ? x : position.x * spanX),
+                bounds.top + (Float.isNaN(position.y) ? y : position.y * spanY));
+    }
+
+    private void placeAt(float x, float y) {
+        placedX = x;
+        placedY = y;
+        placement.moveTo(x, y);
     }
 
     // Local pointer differences plus the raw origin also work on API 28, which lacks getRawX(index).
@@ -57,8 +78,8 @@ final class OverlayDrag implements View.OnTouchListener {
         pointer = e.getPointerId(i);
         downX = rawX(e, i);
         downY = rawY(e, i);
-        startX = child.getX();
-        startY = child.getY();
+        startX = placedX;
+        startY = placedY;
     }
 
     private void move(MotionEvent e) {
@@ -75,8 +96,7 @@ final class OverlayDrag implements View.OnTouchListener {
         float y = Math.max(0, Math.min(spanY, startY + dy - bounds.top));
         if (spanX > 0) position.x = x / spanX;
         if (spanY > 0) position.y = y / spanY;
-        child.setX(bounds.left + x);
-        child.setY(bounds.top + y);
+        placeAt(bounds.left + x, bounds.top + y);
     }
 
     @Override public boolean onTouch(View handle, MotionEvent e) {

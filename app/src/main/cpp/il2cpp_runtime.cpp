@@ -39,10 +39,21 @@ ThreadScope::ThreadScope(std::shared_ptr<State> state) : state_(std::move(state)
     if (!state_) return;
     generation_ = state_->lifecycle.load(std::memory_order_acquire);
     if (!alive(state_, generation_)) return;
-    if (state_->api.thread_current()) { attached_ = true; return; }
-    void* domain = state_->api.domain_get();
-    if (domain) owned_ = state_->api.thread_attach(domain);
-    attached_ = owned_ != nullptr;
+    attached_ = state_->api.thread_current() != nullptr;
+    if (!attached_) {
+        void* domain = state_->api.domain_get();
+        if (domain) owned_ = state_->api.thread_attach(domain);
+        attached_ = owned_ != nullptr;
+    }
+    if (!attached_ || !state_->pending_release.load(std::memory_order_acquire)) return;
+    std::list<State::Handle> pending;
+    {
+        std::lock_guard lock(state_->release_mutex);
+        pending.swap(state_->deferred);
+        state_->pending_release.store(false, std::memory_order_release);
+    }
+    for (const auto& handle : pending)
+        if (alive(state_, handle.generation)) state_->api.gchandle_free(handle.value);
 }
 ThreadScope::~ThreadScope() {
     if (owned_ && alive(state_, generation_)) state_->api.thread_detach(owned_);
@@ -50,9 +61,12 @@ ThreadScope::~ThreadScope() {
 
 Root::Root(std::shared_ptr<State> state, void* object) : state_(std::move(state)) {
     if (!state_ || !object) return;
-    generation_ = state_->lifecycle.load(std::memory_order_acquire);
+    auto generation = state_->lifecycle.load(std::memory_order_acquire);
     ThreadScope thread(state_);
-    if (thread) handle_ = state_->api.gchandle_new(object, false);
+    if (!thread || !alive(state_, generation)) return;
+    auto& handle = handle_.emplace_back(State::Handle{generation, 0});
+    handle.value = state_->api.gchandle_new(object, false);
+    if (!handle.value) handle_.clear();
 }
 Root::~Root() { reset(); }
 Root::Root(Root&& other) noexcept { *this = std::move(other); }
@@ -60,22 +74,27 @@ Root& Root::operator=(Root&& other) noexcept {
     if (this != &other) {
         reset();
         state_ = std::move(other.state_);
-        handle_ = std::exchange(other.handle_, 0);
-        generation_ = other.generation_;
+        handle_.splice(handle_.end(), other.handle_);
     }
     return *this;
 }
 void* Root::get() const {
-    if (!handle_ || !alive(state_, generation_)) return nullptr;
+    if (!retained() || !alive(state_, handle_.front().generation)) return nullptr;
     ThreadScope thread(state_);
-    return thread ? state_->api.gchandle_get_target(handle_) : nullptr;
+    return thread ? state_->api.gchandle_get_target(handle_.front().value) : nullptr;
 }
 void Root::reset() {
-    if (handle_ && alive(state_, generation_)) {
+    if (retained() && alive(state_, handle_.front().generation)) {
         ThreadScope thread(state_);
-        if (thread) state_->api.gchandle_free(handle_);
+        if (thread) {
+            state_->api.gchandle_free(handle_.front().value);
+        } else {
+            std::lock_guard lock(state_->release_mutex);
+            state_->deferred.splice(state_->deferred.end(), handle_);
+            state_->pending_release.store(true, std::memory_order_release);
+        }
     }
-    handle_ = 0;
+    handle_.clear();
     state_.reset();
 }
 
@@ -363,7 +382,7 @@ Result<Class> Runtime::class_of(const Root& object) const {
     void* value = thread && object.state_ == state_ ? object.get() : nullptr;
     void* klass = value ? api().object_get_class(value) : nullptr;
     if (!klass) return failure<Class>("Object belongs to no active runtime");
-    return {{klass, state_, object.generation_}, {}};
+    return {{klass, state_, object.handle_.front().generation}, {}};
 }
 
 Result<Root> Runtime::string(const char* utf8) const {

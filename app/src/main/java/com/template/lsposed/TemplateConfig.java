@@ -47,6 +47,9 @@ public final class TemplateConfig {
     /** Shows the floating button and movable rectangular menu inside the target Activity. */
     public static final boolean ENABLE_OVERLAY = true;
 
+    /** Use separate activity windows if the host also handles touches on the menu. */
+    public static final boolean ISOLATE_OVERLAY_INPUT = false;
+
     /** Loads app/src/main/cpp and initializes ByteDance ShadowHook. Requires arm/arm64 process. */
     public static final boolean ENABLE_NATIVE_SHADOWHOOK = BuildConfig.HAS_NATIVE_RUNTIME;
 

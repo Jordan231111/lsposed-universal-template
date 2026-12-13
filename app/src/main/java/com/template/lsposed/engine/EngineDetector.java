@@ -7,6 +7,8 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Locale;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -49,18 +51,34 @@ public final class EngineDetector {
 
     /** The engine and matching markers come from the same inspection. */
     public static final class Detection {
+        /** First match in the established order, retained for existing callers. */
         public final Engine engine;
         public final List<String> evidence;
+        public final List<Engine> candidates;
+        public final Map<String, List<String>> packagedByAbi;
+        public final Set<String> mapped;
+        public final boolean archivesComplete;
 
-        private Detection(Engine engine, List<String> evidence) {
+        private Detection(Engine engine, List<String> evidence, Set<Engine> candidates,
+                          Map<String, List<String>> packagedByAbi, Set<String> mapped, boolean complete) {
             this.engine = engine;
-            this.evidence = java.util.Collections.unmodifiableList(evidence);
+            this.evidence = Collections.unmodifiableList(evidence);
+            this.candidates = Collections.unmodifiableList(new ArrayList<>(candidates));
+            packagedByAbi.replaceAll((abi, names) -> Collections.unmodifiableList(names));
+            this.packagedByAbi = Collections.unmodifiableMap(packagedByAbi);
+            this.mapped = Collections.unmodifiableSet(mapped);
+            this.archivesComplete = complete;
+        }
+
+        public String label() {
+            String label = candidates.size() > 1 ? "multiple " + candidates : engine.name();
+            return label.toLowerCase(Locale.US);
         }
     }
 
     /** Reuse for a bounded startup observation. Installed APK paths are immutable across updates. */
     public static final class Session {
-        private final Map<String, Set<String>> archives = new HashMap<>();
+        private final Map<String, Map<String, Set<String>>> archives = new HashMap<>();
 
         public synchronized Detection inspect(Context context) {
             Set<String> packaged = new HashSet<>(evidenceFromNativeLibraryDir(context));
@@ -68,13 +86,14 @@ public final class EngineDetector {
             Set<String> paths = new LinkedHashSet<>();
             if (info != null) {
                 if (info.sourceDir != null) paths.add(info.sourceDir);
-                if (info.splitSourceDirs != null) java.util.Collections.addAll(paths, info.splitSourceDirs);
+                if (info.splitSourceDirs != null) Collections.addAll(paths, info.splitSourceDirs);
             }
             paths.remove(null);
             archives.keySet().retainAll(paths);
+            Map<String, Set<String>> perAbi = new LinkedHashMap<>();
             boolean complete = !paths.isEmpty();
             for (String path : paths) {
-                Set<String> names = archives.get(path);
+                Map<String, Set<String>> names = archives.get(path);
                 if (names == null) {
                     try {
                         names = readArchive(path);
@@ -84,22 +103,32 @@ public final class EngineDetector {
                         continue;
                     }
                 }
-                packaged.addAll(names);
+                names.forEach((abi, libraries) -> {
+                    packaged.addAll(libraries);
+                    perAbi.computeIfAbsent(abi, ignored -> new HashSet<>()).addAll(libraries);
+                });
             }
-            Set<String> matches = new HashSet<>(packaged);
-            addMappedMarkers(matches);
+            Set<String> mapped = new LinkedHashSet<>();
+            addMappedMarkers(mapped);
             List<String> ordered = new ArrayList<>();
-            Engine detected = null;
+            Set<Engine> candidates = new LinkedHashSet<>();
+            Map<String, List<String>> markersByAbi = new LinkedHashMap<>();
             for (Map.Entry<String, Engine> marker : LIBRARIES.entrySet()) {
-                if (!matches.contains(marker.getKey())) continue;
-                ordered.add(marker.getKey());
-                if (detected == null) detected = marker.getValue();
+                String name = marker.getKey();
+                if (!packaged.contains(name) && !mapped.contains(name)) continue;
+                ordered.add(name);
+                candidates.add(marker.getValue());
+                perAbi.forEach((abi, libraries) -> {
+                    if (libraries.contains(name))
+                        markersByAbi.computeIfAbsent(abi, ignored -> new ArrayList<>()).add(name);
+                });
             }
+            Engine detected = candidates.isEmpty() ? null : candidates.iterator().next();
             if (detected == null) {
                 if (!packaged.isEmpty()) detected = Engine.NATIVE;
                 else detected = complete ? Engine.JAVA : Engine.UNKNOWN;
             }
-            return new Detection(detected, ordered);
+            return new Detection(detected, ordered, candidates, markersByAbi, mapped, complete);
         }
     }
 
@@ -120,15 +149,17 @@ public final class EngineDetector {
         return result;
     }
 
-    private static Set<String> readArchive(String path) throws IOException {
-        Set<String> names = new HashSet<>();
+    private static Map<String, Set<String>> readArchive(String path) throws IOException {
+        Map<String, Set<String>> names = new LinkedHashMap<>();
         try (ZipFile apk = new ZipFile(path)) {
             var entries = apk.entries();
             while (entries.hasMoreElements()) {
                 String name = entries.nextElement().getName();
                 if (!name.startsWith("lib/") || !name.endsWith(".so")) continue;
                 int slash = name.indexOf('/', 4);
-                if (slash > 4 && slash == name.lastIndexOf('/')) names.add(name.substring(slash + 1));
+                if (slash > 4 && slash == name.lastIndexOf('/'))
+                    names.computeIfAbsent(name.substring(4, slash), ignored -> new HashSet<>())
+                            .add(name.substring(slash + 1));
             }
         }
         return names;

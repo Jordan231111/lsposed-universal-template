@@ -8,8 +8,6 @@ import android.util.Log;
 import com.template.lsposed.engine.EngineDetector;
 import com.template.lsposed.ui.OverlayController;
 
-import java.util.Locale;
-
 /**
  * Framework-neutral initialization called by the API-102 {@link ModuleEntry} once per process.
  *
@@ -68,12 +66,13 @@ public final class Bootstrap {
         try {
             for (int attempt = 0; ; attempt++) {
                 EngineDetector.Detection result = session.inspect(app);
-                FeatureState.setEngineLabel(result.engine.name().toLowerCase(Locale.US));
-                boolean ambiguous = result.engine == EngineDetector.Engine.NATIVE
+                FeatureState.setEngineLabel(result.label());
+                boolean retry = !result.archivesComplete || result.engine == EngineDetector.Engine.NATIVE
                         || result.engine == EngineDetector.Engine.UNKNOWN;
-                if (!ambiguous || attempt == ENGINE_DETECTION_RETRIES) {
+                if (!retry || attempt == ENGINE_DETECTION_RETRIES) {
                     if (TemplateConfig.VERBOSE_LOGS) {
-                        Log.i(TemplateConfig.LOG_TAG, "Detected engine=" + result.engine + " evidence=" + result.evidence);
+                        Log.i(TemplateConfig.LOG_TAG, "Engine=" + result.label() + " packaged="
+                                + result.packagedByAbi + " mapped=" + result.mapped);
                     }
                     return;
                 }

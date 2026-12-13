@@ -3,6 +3,14 @@
 Host configuration, download and analysis tools for authorized Android testing.
 Device fixtures and the read-only Frida agent stay separate from release source sets.
 
+[Documentation map](../docs/README.md) · [Build verification](../docs/VALIDATION.md)
+
+## Start with the app APK
+
+`python3 tools/app-record.py --apk artifacts/input/app.apk` prints a JSON record with SHA-256 hashes.
+Add any splits or optional dumps, then use `--output` to save the record and `--check` on a later run.
+[Examples and field meanings](../docs/APP_RECORD.md)
+
 ## LSPatch download (host)
 
 From the repository root:
@@ -31,6 +39,7 @@ sources, metadata and package references in documentation; it does not rewrite i
 tests or generated artifacts. Invalid options and conflicting source destinations are rejected
 before any writes. An I/O failure during the write phase can still require restoring your checkout.
 
+Use a distinct package ID for the module. A target equal to that ID is rejected before rewriting files.
 `--name` and `--author` must be nonempty single-line text. Names are escaped separately for Java,
 Android XML and module metadata; Gradle's internal project name uses the Java package, so display
 punctuation does not make an invalid build identifier. On subsequent runs, the current namespace

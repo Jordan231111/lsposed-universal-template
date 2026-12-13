@@ -1,10 +1,19 @@
 # Implementing target adapters
 
+[Documentation map](README.md) · [Verification](VALIDATION.md)
+
 The template supplies process scope, early Java integration, settings, library observation,
 IL2CPP metadata, feature dependencies and installation lifecycle. Target adapters supply the
 verified semantics, calling convention, readiness evidence and ownership rules for their host.
 
 ## Integration points
+
+| Task | File |
+| --- | --- |
+| Register settings and handle package or app events | [ModuleFeatures.java](../app/src/main/java/com/template/lsposed/ModuleFeatures.java) |
+| Choose stable setting keys, types and presets | [Menu controls](MOD_MENU_STYLE.md#register-controls) |
+| Declare native groups and startup work | [module_features.cpp](../app/src/main/cpp/module_features.cpp) |
+| Check gate, cleanup and retirement semantics | [feature_runtime.h](../app/src/main/cpp/feature_runtime.h) |
 
 Register controls in `ModuleFeatures.register()`. Saved values load after registration.
 `onPackageLoaded(module, param)` receives the target classloader before Application attachment
@@ -37,7 +46,8 @@ An update invalidates the previous settings publication immediately. A supersede
 cannot reactivate it. Gates open after the complete current batch finishes. Status reports each
 group's requested state, result and detail.
 
-The native startup switch controls loading independently of the master switch. A group with
+The native startup switch controls loading independently of the master switch.
+Switching it off does not unload an already started runtime. A group with
 `follows_master=false` follows its own toggle independently of the master, for example a
 diagnostics panel. Declare the group's dependencies explicitly.
 
@@ -78,6 +88,7 @@ Replace the owned fixture contract with a validated target resolver and proxy pr
 | Java or Kotlin | The package classloader, overload signature, lifecycle callback and its thread |
 | Native C or C++ | The image lifetime, calling convention, cancellation and any resources acquired during partial setup |
 | IL2CPP | Assembly, class, exact signature and dispatch. Optional enum access also requires the enum metadata exports |
+| Unreal | Game-thread ownership, current world and object lifetime. See [Unreal Engine](ENGINE_UNREAL.md). |
 | Mono | The managed domain, thread attachment, GC roots and invalidation on reload |
 | Lua or LuaJIT | The matching runtime ABI, stack balance, protected calls and reference lifetime |
 | Scene engine or hot-update interpreter | The owning thread, scene or interpreter generation and callback ABI |
@@ -96,7 +107,7 @@ bounded work, owner-thread dispatch and completion handling. After a timeout, re
 host state before retrying a mutation. Tie asynchronous results to the account, scene or runtime
 that issued them. Preserve the host's authentication, save and callback contracts.
 
-Choose controls that preserve the value's type and precision. Persistent booleans, bounded floats
-and whole-number steps are available directly. Exact 64-bit quantities, collections and commands
+Choose controls that preserve the value's type and precision. Persistent booleans, bounded floats,
+whole-number steps and numeric presets are available directly. Exact 64-bit quantities, collections and commands
 need an appropriate typed interface in the consuming app. Backend-enforced behavior requires the
 corresponding service-side integration.

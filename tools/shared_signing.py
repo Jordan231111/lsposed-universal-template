@@ -11,6 +11,15 @@ NAMES = ("TEMPLATE_KS_PATH", "TEMPLATE_KS_PASS", "TEMPLATE_KEY_ALIAS",
 PIN_FILE = Path(__file__).resolve().parents[1] / "gradle/signing-certificate.sha256"
 
 
+def signer_digest(output, path):
+    certificates = set(re.findall(
+        r"^(?:Signer #\d+|V\d+(?:\.\d+)* Signer):? certificate SHA-256 digest: ([0-9a-f]{64})\s*$",
+        output, re.M))
+    if re.findall(r"^Number of signers: (\d+)\s*$", output, re.M) != ["1"] or len(certificates) != 1:
+        raise ValueError(f"Expected one signing certificate: {Path(path).name}")
+    return certificates.pop()
+
+
 def verify_project_pin(value):
     pin = value.replace(":", "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", pin):

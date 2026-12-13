@@ -56,6 +56,20 @@ public class ContractChecks {
             else FeatureRegistry.setBool("enabled", false);
             return;
         }
+        if (test.equals("hold_settings_lock")) {
+            Path directory = Path.of(args[1]);
+            String lockName = TemplateConfig.FEATURE_STATE_FILE_NAME + ".lock";
+            try (var stream = new java.io.FileOutputStream(directory.resolve(lockName).toFile());
+                 var lock = stream.getChannel().lock()) {
+                Files.createFile(directory.resolve("ready"));
+                long deadline = System.nanoTime() + 5_000_000_000L;
+                while (!Files.exists(directory.resolve("release"))) {
+                    check(System.nanoTime() < deadline, "A UI write waited for the file lock");
+                    Thread.sleep(5);
+                }
+            }
+            return;
+        }
         if (test.startsWith("hook")) {
             XposedModule.failFirst = test.equals("hook_retry");
             ModuleEntry module = new ModuleEntry();
@@ -91,6 +105,8 @@ public class ContractChecks {
             }
             String library = switch (test) {
                 case "engine_unity_split" -> "libil2cpp.so";
+                case "engine_unreal_split" -> "libUnreal.so";
+                case "engine_mixed", "engine_ue4" -> "libUE4.so";
                 case "engine_javascript" -> "libjsc.so";
                 case "engine_react" -> "libreactnative.so";
                 case "engine_native" -> "libcustom.so";
@@ -98,6 +114,9 @@ public class ContractChecks {
             };
             if (library != null) try (var zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(split))) {
                 zip.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/" + library)); zip.closeEntry();
+                if (test.equals("engine_mixed")) {
+                    zip.putNextEntry(new java.util.zip.ZipEntry("lib/armeabi-v7a/libunity.so")); zip.closeEntry();
+                }
             }
             var info = new android.content.pm.ApplicationInfo();
             info.sourceDir = apk.getPath();
@@ -106,17 +125,33 @@ public class ContractChecks {
                 @Override public android.content.pm.ApplicationInfo getApplicationInfo() { return info; }
             };
             EngineDetector.Engine expected = switch (test) {
-                case "engine_unity_split" -> EngineDetector.Engine.UNITY;
+                case "engine_unity_split", "engine_mixed" -> EngineDetector.Engine.UNITY;
+                case "engine_unreal_split", "engine_ue4" -> EngineDetector.Engine.UNREAL;
                 case "engine_javascript" -> EngineDetector.Engine.JAVASCRIPT;
                 case "engine_react" -> EngineDetector.Engine.REACT_NATIVE;
                 case "engine_native" -> EngineDetector.Engine.NATIVE;
                 default -> EngineDetector.Engine.JAVA;
             };
             check(EngineDetector.detect(context) == expected, "Packaged engine evidence: " + test);
+            if (test.equals("engine_mixed")) {
+                var session = new EngineDetector.Session();
+                var result = session.inspect(context);
+                check(result.candidates.size() == 2 && result.label().contains("unreal")
+                        && result.label().contains("unity"), "Mixed libraries must remain visible");
+                check(result.packagedByAbi.get("arm64-v8a").equals(java.util.List.of("libUE4.so"))
+                        && result.packagedByAbi.get("armeabi-v7a").equals(java.util.List.of("libunity.so")),
+                        "Each APK marker keeps its ABI");
+                check(result.mapped.isEmpty(), "Packaging does not imply loading");
+                info.splitSourceDirs = null;
+                check(session.inspect(context).candidates.isEmpty(), "Removed split still contributed markers");
+                check(result.candidates.size() == 2, "Subsequent scan changed a prior result");
+            }
             if (test.equals("engine_late_split")) {
                 var session = new EngineDetector.Session();
                 info.splitSourceDirs = new String[]{split.getPath()};
-                check(session.inspect(context).engine == EngineDetector.Engine.UNKNOWN, "Incomplete split is inconclusive");
+                var incomplete = session.inspect(context);
+                check(incomplete.engine == EngineDetector.Engine.UNKNOWN && !incomplete.archivesComplete,
+                        "Incomplete split is inconclusive");
                 try (var zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(split))) {
                     zip.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libgodot_android.so"));
                     zip.closeEntry();
@@ -220,6 +255,7 @@ public class ContractChecks {
                 check(FeatureRegistry.getFloat("multiplier") == 1f, "Ignore oversized state files before applying values");
                 break;
             case "finite_clamp":
+                storage();
                 FeatureRegistry.setFloat("multiplier", -2f);
                 check(FeatureRegistry.getFloat("multiplier") == 1f, "Lower bound");
                 FeatureRegistry.setFloat("multiplier", 300f);
@@ -229,6 +265,7 @@ public class ContractChecks {
                       "Valid existing state stays compatible");
                 break;
             case "integer_steps":
+                storage();
                 FeatureRegistry.register(FeatureRegistry.Feature.integer("integer", "Integer", 1, 1, 100));
                 FeatureRegistry.setFloat("integer", 17.6f);
                 check(FeatureRegistry.getFloat("integer") == 18f, "Whole-number step");
@@ -287,6 +324,99 @@ public class ContractChecks {
                 FeatureRegistry.commit();
                 check(Files.readString(destination.toPath()).contains("4.0"), "Failed save remains retryable without another value change");
                 break;
+            case "numeric_choices": {
+                File target = storage();
+                float[] presets = {0.5f, 1f, 1.5f, 3f, 5f};
+                var control = FeatureRegistry.Feature.choice("scale", "Scale", 1f, "x", presets);
+                presets[1] = 8f;
+                check(control.hasChoices() && control.choiceCount() == 5 && control.choiceAt(1) == 1f,
+                        "Control must own a stable copy of its choices");
+                check(control.choiceIndex(2.25f) == 2 && control.choiceIndex(2.3f) == 3,
+                        "Nearest preset with ties going to the lower value");
+                check(control.formatValue(3).equals("3x") && control.formatValue(1.5f).equals("1.5x"),
+                        "Preset formatting");
+                FeatureRegistry.register(control);
+                FeatureRegistry.setFloat("scale", 4.8f);
+                var snap = FeatureRegistry.nativeSnapshot();
+                check(snap.values[java.util.Arrays.asList(snap.keys).indexOf("scale")] == 5,
+                        "Native snapshot must carry the value");
+                check(Files.readString(target.toPath()).contains("\"scale\":5.0"), "Persist the actual value");
+                parse("{\"scale\":0.1}");
+                check(FeatureRegistry.getFloat("scale") == 0.5f, "Clamp stale settings to the nearest preset");
+                FeatureRegistry.resetToDefaults();
+                check(FeatureRegistry.getFloat("scale") == 1f, "Reset the preset");
+                for (float[] invalid : new float[][]{{1}, {1, 1}, {1, 0}, {2, 3}, {1, Float.NaN}}) {
+                    try {
+                        FeatureRegistry.Feature.choice("bad", "Test", 1f, "", invalid);
+                        throw new AssertionError("Invalid preset accepted");
+                    } catch (IllegalArgumentException expected) { }
+                }
+                break;
+            }
+            case "storage_retry": {
+                File target = storage();
+                for (String invalid : new String[]{"{broken", "{\"other\":" + " ".repeat(67000) + "4}"}) {
+                    Files.writeString(target.toPath(), invalid);
+                    FeatureRegistry.setBool("enabled", false);
+                    check(FeatureRegistry.hasSaveFailure(), "Failed save should be visible");
+                    check(Files.readString(target.toPath()).equals(invalid), "Existing bytes lost");
+                }
+                Files.writeString(target.toPath(), "{\"other\":4}");
+                FeatureRegistry.commit();
+                String result = Files.readString(target.toPath());
+                check(!FeatureRegistry.hasSaveFailure() && result.contains("\"other\":4")
+                        && result.contains("\"enabled\":false"), "Failed edit did not merge on retry");
+                break;
+            }
+            case "late_edit": {
+                FeatureRegistry.setBool("enabled", false);
+                Path dir = Files.createTempDirectory("early-edit");
+                Path target = dir.resolve(TemplateConfig.FEATURE_STATE_FILE_NAME);
+                Files.writeString(target, "{\"enabled\":true,\"multiplier\":3.5}");
+                FeatureRegistry.initialize(new android.content.Context() {
+                    @Override public File getFilesDir() { return dir.toFile(); }
+                });
+                FeatureRegistry.commit();
+                check(!FeatureRegistry.getBool("enabled") && FeatureRegistry.getFloat("multiplier") == 3.5f,
+                        "Late context must merge stored and pending edits");
+                check(Files.readString(target).contains("\"enabled\":false"), "Early choice was lost");
+                break;
+            }
+            case "busy_storage": {
+                Path dir = Files.createTempDirectory("settings-contention");
+                FeatureRegistry.initialize(new android.content.Context() {
+                    @Override public File getFilesDir() { return dir.toFile(); }
+                });
+                Process holder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-cp", System.getProperty("java.class.path"), "ContractChecks", "hold_settings_lock",
+                        dir.toString()).inheritIO().start();
+                try {
+                    long deadline = System.nanoTime() + 5_000_000_000L;
+                    while (!Files.exists(dir.resolve("ready"))) {
+                        check(System.nanoTime() < deadline, "Lock holder failed to start");
+                        Thread.sleep(5);
+                    }
+                    android.os.Looper.setMainThreadForTest();
+                    FeatureRegistry.setBool("enabled", false);
+                    FeatureRegistry.previewFloat("multiplier", 7f);
+                    FeatureRegistry.setBool("enabled", true);
+                    check(FeatureRegistry.nativeSnapshot().enabled, "Queued settings must stay live");
+                    Files.createFile(dir.resolve("release"));
+                    check(holder.waitFor() == 0, "UI waited for the holder");
+                    Path target = dir.resolve(TemplateConfig.FEATURE_STATE_FILE_NAME);
+                    while (!Files.exists(target) || !Files.readString(target).contains("\"enabled\":true")) {
+                        check(System.nanoTime() < deadline, "Last queued value missing");
+                        Thread.sleep(5);
+                    }
+                    check(!Files.readString(target).contains("\"multiplier\":7.0"), "Unfinished preview leaked");
+                    FeatureRegistry.commitAsync();
+                    FeatureRegistry.commit();
+                    check(Files.readString(target).contains("\"multiplier\":7.0"), "Final preview lost");
+                } finally {
+                    holder.destroyForcibly();
+                }
+                break;
+            }
             case "late_context":
                 File directory = Files.createTempDirectory("late-context").toFile();
                 File settings = new File(directory, com.template.lsposed.TemplateConfig.FEATURE_STATE_FILE_NAME);

@@ -40,6 +40,13 @@ class ConfigureTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(snapshot(self.root), before)
 
+    def test_module_cannot_target_itself(self):
+        before = snapshot(self.root)
+        result = self.configure("--target", "com.example.other,com.review.module")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must differ", result.stderr)
+        self.assertEqual(snapshot(self.root), before)
+
     def test_wrong_old_package_changes_nothing(self):
         before = snapshot(self.root)
         result = self.configure("--old-package", "com.missing.package")

@@ -1,5 +1,7 @@
 # Java and native engine integration
 
+[Documentation map](README.md) · [Verification](VALIDATION.md)
+
 The template provides scope/bootstrap, UI/settings, native library notifications, exported-symbol
 lookup and optional IL2CPP metadata helpers. Engine detection is descriptive evidence. It never
 selects a game hook, modifies a VM, or authorizes calling an API.
@@ -78,11 +80,12 @@ precision options and object lifetime must match. A C++ mangled name does not es
 See [GDExtension](https://docs.godotengine.org/en/stable/engine_details/engine_api/gdextension/what_is_gdextension.html)
 and the [versioned C example](https://docs.godotengine.org/en/4.6/tutorials/scripting/gdextension/gdextension_c_example.html).
 
-## Unreal, Flutter and JavaScript runtimes
+## Unreal Engine
 
-- Unreal object arrays, FName storage and reflection layouts are build-specific. Use matching SDK
-  contracts, correct UObject rooting/weak handles and game-thread ownership. A raw pointer is not
-  a GC root. See [Epic's pointer guidance](https://dev.epicgames.com/documentation/en-us/unreal-engine/object-pointers-in-unreal-engine).
+Use the [Unreal Android guide](ENGINE_UNREAL.md) for APK inputs, multiple engine markers, world changes and object lifetime.
+
+## Flutter and JavaScript runtimes
+
 - Flutter's Android embedding and platform views do not expose a universal stable Dart AOT object
   layout. Validate the Dart/engine version, isolate and thread before native interaction. An Android
   view hook cannot automatically see arbitrary Flutter widget state.

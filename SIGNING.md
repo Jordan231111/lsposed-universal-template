@@ -1,23 +1,14 @@
-# Android signing
+# Shared Android signing
 
-Use the **`jordan-modules`** signing key for every distributable module built from this template.
-The Gradle build, CI signing setup and bundle packager verify the same public certificate pin.
-[Distribution certificate](gradle/signing-certificate.sha256)
+[First module](README.md#build-your-first-module) · [Verification](docs/VALIDATION.md)
 
-| Item | Shared release identity |
-| --- | --- |
-| Default local profile | `~/.android/signing/jordan-modules.json` |
-| Keystore | `~/.android/signing/jordan-modules.p12` |
-| Key alias | `jordan-modules` |
-| Format | PKCS12 |
-| Certificate SHA-256 | `5486b776291d98b9bc5a70586b9af89afce8674fd462889238c0ebd99786a1c1` |
+Debug, release, Java-only, native and sample APKs use **`jordan-modules`**. The [certificate pin](gradle/signing-certificate.sha256) identifies the signer. The private key stays outside Git. Missing or inconsistent credentials stop the build.
 
-On another machine, point `ANDROID_SIGNING_PROFILE` at a profile for the **same key**, or use
-the environment variables below. The keystore can live at a different path. Keep the key,
-password file and profile outside Git. The password file contains one line and preserves spaces.
+## Local setup
 
-An independently maintained fork that intentionally distributes under its own identity sets its
-own public fingerprint in `gradle/signing-certificate.sha256` and configures its matching key.
+Use the existing profile at `~/.android/signing/jordan-modules.json`, or set `ANDROID_SIGNING_PROFILE` to its absolute path. The default location of the PKCS12 keystore is `~/.android/signing/jordan-modules.p12`. The profile may point elsewhere on another machine.
+
+This profile uses example paths and the repository’s public certificate digest.
 
 ```json
 {
@@ -26,34 +17,32 @@ own public fingerprint in `gradle/signing-certificate.sha256` and configures its
   "keystore": "/absolute/private/jordan-modules.p12",
   "passwordFile": "/absolute/private/jordan-modules.password",
   "alias": "jordan-modules",
-  "certificateSha256": "<SHA-256 from gradle/signing-certificate.sha256>"
+  "certificateSha256": "5486b776291d98b9bc5a70586b9af89afce8674fd462889238c0ebd99786a1c1"
 }
 ```
 
-CI stages the same key from the repository secrets `TEMPLATE_KS_BASE64`, `TEMPLATE_KS_PASS`,
-`TEMPLATE_KEY_ALIAS` and `TEMPLATE_KEY_PASS`. The public repository variable
-`TEMPLATE_CERT_SHA256` contains the SHA-256 digest of the selected certificate. `tools/setup_shared_signing.py` verifies
-the staged key and removes it on failure; workflow cleanup removes it after the build.
-Pull requests and pushes with all five signing inputs absent run CI with a temporary test key.
-A partially configured push fails at the signing step. The distribution packager always requires
-a verified explicit identity.
+The profile uses one password for the store and key. The password file contains a single line and preserves spaces. An alternative is the complete environment below. Providing just part of it prevents profile fallback.
 
-Command-line packaging also accepts the complete `TEMPLATE_KS_PATH`, `TEMPLATE_KS_PASS`,
-`TEMPLATE_KEY_ALIAS`, `TEMPLATE_KEY_PASS` and `TEMPLATE_CERT_SHA256` environment. Partial
-configuration fails. Passwords pass through environment variables and stay out of process arguments.
+| Value | Local environment | GitHub Actions on a main push |
+| --- | --- | --- |
+| Key material | `TEMPLATE_KS_PATH` (absolute path) | Secret `TEMPLATE_KS_BASE64` |
+| Store password | `TEMPLATE_KS_PASS` | Secret with the same name |
+| Alias | `TEMPLATE_KEY_ALIAS` | Secret with the same name |
+| Key password | `TEMPLATE_KEY_PASS` | Secret with the same name |
+| Certificate digest | `TEMPLATE_CERT_SHA256` | Repository variable with the same name |
 
-Build a distributable APK and compare its SHA-256 certificate digest with the pin above:
+## Verify
 
 ```sh
-./gradlew :app:assembleRelease
-apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+./gradlew verifySharedAndroidSigning
+./gradlew :app:assembleDebug :app:assembleRelease
+python3 tests/device/check_module_apks.py --java-only false
 ```
 
-Every distribution signing build rechecks the live private key, certificate pin and validity, including
-builds that reuse Gradle's configuration cache.
+For Java-only builds use `-Ptemplate.javaOnly=true` and check with `--java-only true`. The [Gradle verifier](gradle/shared-signing.gradle) checks the private key entry, digest and certificate validity, including on cached builds. The APK check reads the finished files.
 
-## Disposable builds
+## CI and tests
 
-For local QA use `./gradlew -Ptemplate.localTestSigning=true :app:assembleDebug`. The embedded
-test fixture accepts `--test-signing` and sets the disposable certificate only in its generated
-project copy. Distribute APKs built with the shared release identity.
+[Pull requests](.github/workflows/android.yml) run host checks without the shared key. On pushes to main, CI stages the verified key, builds and checks both modes, then removes the staged file. There is no temporary APK signer. Isolated signing unit tests create short-lived certificates to verify rejection and cache behavior. They produce no installable app.
+
+For permission to distribute a modified build, see the [license](LICENSE).

@@ -11,6 +11,8 @@ import xml.etree.ElementTree as ET
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Device checks require Python assertions. Run without -O or PYTHONOPTIMIZE.")
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fixture", required=True, type=Path)
     p.add_argument("--device", required=True)

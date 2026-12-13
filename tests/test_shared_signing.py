@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("TEMPLATE_TEST_ROOT", Path(__file__).resolve().parents[1])).resolve()
 SPEC = importlib.util.spec_from_file_location("shared_identity", ROOT / "tools/shared_signing.py")
 SIGNING = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SIGNING)
@@ -38,22 +38,17 @@ class SharedSigningTests(unittest.TestCase):
                 SIGNING.signing_environment({"ANDROID_SIGNING_PROFILE": str(alternate)})
             self.assertEqual(SIGNING.signing_environment({"ANDROID_SIGNING_PROFILE": str(other)})["TEMPLATE_KEY_ALIAS"], "other")
 
-    def test_ci_uses_test_key_only_when_all_distribution_inputs_are_absent(self):
+    def test_ci_rejects_missing_and_partial_signing_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            output = root / "outputs"
             env = {k: v for k, v in os.environ.items() if not k.startswith("TEMPLATE_")}
-            env.update(GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(root))
+            env.update(GITHUB_ENV=str(root / "environment"), RUNNER_TEMP=str(root))
             command = [sys.executable, str(ROOT / "tools/setup_shared_signing.py")]
-            self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
-            subprocess.run(command + ["--ci-test-if-unconfigured"], env=env, capture_output=True, check=True)
-            self.assertEqual(output.read_text(), "test_signing=true\n")
-            output.write_text("")
-            result = subprocess.run(command + ["--ci-test-if-unconfigured"],
-                                    env={**env, "TEMPLATE_KEY_ALIAS": "incomplete"}, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(output.read_text(), "")
-            self.assertFalse((root / "shared-android-signing.p12").exists())
+            for overrides in ({}, {"TEMPLATE_KEY_ALIAS": "incomplete"}):
+                result = subprocess.run(command, env={**env, **overrides}, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("are required", result.stderr)
+                self.assertFalse(any(root.iterdir()))
 
     def test_profile_and_partial_environment(self):
         with tempfile.TemporaryDirectory() as directory:

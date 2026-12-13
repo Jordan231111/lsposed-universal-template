@@ -55,6 +55,8 @@ def configure(args: argparse.Namespace) -> str:
     name = single_line(args.name, "--name")
     author = single_line(args.author, "--author")
     targets = normalized_targets(args.target)
+    if new_package in targets:
+        raise ValueError("The module package must differ from every target package")
     if args.native_lib is not None and not NATIVE_LIB_RE.fullmatch(args.native_lib):
         raise ValueError("Invalid --native-lib: use lowercase letters, digits and underscores")
     if args.native_lib in {"android", "dl", "log", "shadowhook", "shadowhook_nothing",

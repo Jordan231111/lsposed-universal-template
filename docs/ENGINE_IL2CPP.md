@@ -1,5 +1,7 @@
 # IL2CPP runtime contracts
 
+[Documentation map](README.md) · [Verification](VALIDATION.md)
+
 The optional IL2CPP runtime lives in `app/src/main/cpp/il2cpp_runtime.{h,cpp}`. Enable it for a host that supplies the required public runtime exports.
 
 Optional `start_observer` ready/retirement callbacks connect an adapter to the engine lifetime.
@@ -85,6 +87,9 @@ A thread attachment does not move work to Unity's main thread. Metadata and suit
 operations can run on an attached worker. Unity/scene APIs require an application-validated
 main-thread callback/dispatcher. No guessed universal frame hook or dispatcher is provided.
 `ThreadScope` detaches only attachments it owns. Release handles before the runtime is retired.
+If a thread cannot attach during release, the runtime queues the handle. The next successful
+attachment releases pending handles belonging to that same lifetime. Retired handles never
+pass to a replacement runtime.
 
 Native addresses are a separate capability. `calibrate_method_pointer` uses two independent
 framework delegates and their exported field APIs to discover agreeing pointer slots. The 128-byte

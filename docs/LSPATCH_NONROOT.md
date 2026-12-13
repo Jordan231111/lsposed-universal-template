@@ -1,10 +1,16 @@
-# Verified nonroot bundle workflow
+# Non-root app bundles
+
+[Documentation map](README.md) · [Verification](VALIDATION.md)
 
 Use the same modern API-102 module for Vector 2.2 and JingMatrix LSPatch 1.2 build 487. The patcher
 is pinned by SHA-256 in `tools/download-lspatch.sh`. Embedded mode needs no module manager or root
 after installation. Android 9/API 28 is the minimum; target-app requirements still apply.
 
 ## Signing
+
+For a menu-only test, see the [optional sample app](../tests/README.md#embedded-apk-integration).
+For the app APK you're modding, collect the [input set](APP_RECORD.md) and put the SDK Build Tools
+directory containing `aapt2`, `apksigner` and `zipalign` on your PATH.
 
 Distributable bundles use the shared `jordan-modules` signing identity. [Signing configuration](../SIGNING.md)
 The standalone module, embedded module and every patched split use that identity.
