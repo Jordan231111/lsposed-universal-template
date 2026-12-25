@@ -6,10 +6,31 @@ import os
 from pathlib import Path
 import runpy
 import tempfile
+import time
 from types import SimpleNamespace
 import urllib.request
 
 LOCK = json.loads(Path(__file__).with_name("workshop.lock.json").read_bytes())
+
+
+def download(name, revision):
+    # Both endpoints serve the same public commit. Neither needs a token.
+    repo = "Jordan231111/lsposed-universal-template"
+    sources = (
+        urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/{revision}/tools/{name}"),
+        urllib.request.Request(f"https://api.github.com/repos/{repo}/contents/tools/{name}?ref={revision}",
+                               headers={"Accept": "application/vnd.github.raw+json"}),
+    )
+    for attempt, delay in enumerate((0, 1, 2, 4)):
+        if delay:
+            time.sleep(delay)
+        try:
+            with urllib.request.urlopen(sources[attempt % len(sources)], timeout=20) as response:
+                return response.read(1024 * 1024)
+        except OSError as error:
+            status = getattr(error, "code", None)
+            if attempt == 3 or (status is not None and status < 500 and status not in (403, 404, 408, 429)):
+                raise RuntimeError(f"Unable to retrieve pinned {name} at {revision[:12]}") from error
 
 
 def checked_bytes(name):
@@ -22,9 +43,7 @@ def checked_bytes(name):
     elif cached.is_file():
         data = cached.read_bytes()
     else:
-        url = f"https://raw.githubusercontent.com/Jordan231111/lsposed-universal-template/{revision}/tools/{name}"
-        with urllib.request.urlopen(url, timeout=45) as response:
-            data = response.read(1024 * 1024)
+        data = download(name, revision)
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"Template checksum mismatch for {name}")
     if not cached.exists() and not os.environ.get("WORKSHOP_TOOLS_DIR"):
