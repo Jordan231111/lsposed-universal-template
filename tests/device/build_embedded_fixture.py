@@ -103,12 +103,14 @@ public final class MainActivity extends Activity {
     for split in ("", "config.qa"):
         name = "split_config.qa" if split else "base"
         manifest = fixture / (name + ".xml")
+        # Real configuration splits often inherit the SDK floor from the base.
+        sdk = "" if split else f'<uses-sdk android:minSdkVersion="{minimum}" android:targetSdkVersion="{target}"/>'
         queries = "" if split else (
             '<queries><package android:name="org.template.audit.first"/></queries>'
             '<queries><package android:name="org.template.audit.second"/></queries>')
         manifest.write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android"
  package="{host}" android:versionCode="1" android:versionName="1.0" {('split="' + split + '"') if split else ''}>
- <uses-sdk android:minSdkVersion="{minimum}" android:targetSdkVersion="{target}"/>
+ {sdk}
  {queries}
  <application android:label="Template QA Host" android:debuggable="true" android:hasCode="{'false' if split else 'true'}">
  {'' if split else '<activity android:name="org.template.audit.host.MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'}

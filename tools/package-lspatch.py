@@ -38,8 +38,9 @@ def run(*arguments, env=None):
     return result.stdout
 
 
-def signer(path):
-    output = run("apksigner", "verify", "--min-sdk-version", "28", "--verbose", "--print-certs", path)
+def signer(path, *, use_manifest_sdk=False):
+    minimum = [] if use_manifest_sdk else ["--min-sdk-version", "28"]
+    output = run("apksigner", "verify", *minimum, "--verbose", "--print-certs", path)
     return signer_digest(output, path)
 
 
@@ -225,8 +226,10 @@ def main():
         def sign(source, destination):
             aligned = stage / (destination.name + ".aligned")
             run("zipalign", "-P", "16", "-f", "4", source, aligned)
+            # Splits can omit uses-sdk. Let apksigner select signing schemes from
+            # each manifest so an independent verifier can validate every member.
             run("apksigner", "sign", "--ks", key, "--ks-pass", "env:TEMPLATE_KS_PASS", "--ks-key-alias",
-                env["TEMPLATE_KEY_ALIAS"], "--key-pass", "env:TEMPLATE_KEY_PASS", "--min-sdk-version", "28",
+                env["TEMPLATE_KEY_ALIAS"], "--key-pass", "env:TEMPLATE_KEY_PASS",
                 "--alignment-preserved", "true", "--v4-signing-enabled", "false", "--out", destination, aligned, env=env)
 
         def prepare(identity):
@@ -261,7 +264,7 @@ def main():
                     candidate.replace(final)
                 verify_embedded(final, module_hash, original_hash, module_package, signature_level)
             run("zipalign", "-c", "-P", "16", "4", final)
-            if signer(final) != expected or apk_identity(final) != identity:
+            if signer(final, use_manifest_sdk=bool(split)) != expected or apk_identity(final) != identity:
                 raise ValueError("Patched APK signer, package, version or split changed")
             return final, auth
 
