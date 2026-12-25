@@ -34,6 +34,23 @@ class ConfigureTests(unittest.TestCase):
                                "--target", "com.example.target", *extra],
                               capture_output=True, text=True)
 
+    def test_host_requirements_are_preserved_across_renames(self):
+        for args in [("--host-library", "../invalid.so"), ("--microg", "custom")]:
+            before = snapshot(self.root)
+            self.assertNotEqual(self.configure(*args).returncode, 0)
+            self.assertEqual(snapshot(self.root), before)
+        result = self.configure("--microg", "microg-sign-in-v1", "--host-library", "libhost.so")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.configure("--target", "com.example.two", "--native-lib", "other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for kind in ("javaOnly", "native"):
+            doc = json.loads((self.root / f"app/src/{kind}/assets/packaging.json").read_bytes())
+            self.assertEqual(doc["module"], "com.review.module")
+            self.assertEqual(doc["target"], ["com.example.target", "com.example.two"])
+            self.assertEqual(doc["requires"], ["microg-sign-in-v1"])
+            self.assertEqual(doc["native"]["host"], "libhost.so")
+            self.assertEqual(doc["native"]["module"], "libother.so" if kind == "native" else None)
+
     def test_invalid_native_name_changes_nothing(self):
         before = snapshot(self.root)
         result = self.configure("--native-lib", "INVALID-NAME")

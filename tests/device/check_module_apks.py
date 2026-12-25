@@ -11,6 +11,7 @@ from android_toolchain import Toolchain
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from shared_signing import signer_digest
+from module_contract import read_module
 
 
 def check_payload(entries, abis, library):
@@ -51,6 +52,13 @@ def main():
     for variant in ("debug", "release"):
         apk = ROOT / "app/build/outputs/apk" / variant / f"app-{variant}.apk"
         check_apk(apk, tools, pin, abis, library)
+        doc, _ = read_module(apk, namespace)
+        kind = "native" if abis else "javaOnly"
+        with zipfile.ZipFile(apk) as archive:
+            if archive.read("assets/packaging.json") != (ROOT / f"app/src/{kind}/assets/packaging.json").read_bytes():
+                raise ValueError("Packaged requirements differ from the selected build")
+        if doc["native"]["module"] != (f"lib{library}.so" if abis else None):
+            raise ValueError("Module library and descriptor disagree")
 
 
 if __name__ == "__main__":

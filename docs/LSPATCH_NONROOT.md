@@ -8,7 +8,7 @@ after installation. Android 9/API 28 is the minimum; target-app requirements sti
 
 ## Signing
 
-For a menu-only test, see the [optional sample app](../tests/README.md#embedded-apk-integration).
+For a menu-only test, see the [owned sample app](../tests/README.md#embedded-apk-integration).
 For the app APK you're modding, collect the [input set](APP_RECORD.md) and put the SDK Build Tools
 directory containing `aapt2`, `apksigner` and `zipalign` on your PATH.
 
@@ -69,3 +69,62 @@ module cannot replace an already embedded runtime; repatch from originals after 
 Signature handling cannot satisfy arbitrary server-side attestation. This workflow provides a
 reproducible, verified artifact, not a universal compatibility guarantee. See
 [verification procedures](VALIDATION.md) and [upstream LSPatch](https://github.com/JingMatrix/LSPatch/releases/tag/v1.2).
+
+## Declaring what the host needs
+
+A menu, local preferences and native module code usually need no changes to the host manifest.
+Package visibility, provider permissions and companion certificate metadata belong to the outer
+APK. A correctly signed module alone cannot establish that those settings reached the host.
+
+The configure tool updates the module ID, ordered target scope and both
+[Java-only](../app/src/javaOnly/assets/packaging.json) and
+[native](../app/src/native/assets/packaging.json) descriptors. Gradle selects exactly one as
+`assets/packaging.json`. The ARM64 field describes the Workshop edition. Native modules may
+additionally carry ARM32 libraries. A null library means that the corresponding library is optional.
+Use a single target string or an ordered list matching the scope file.
+
+```sh
+python3 tools/configure-template.py --package org.example.module --name Example \
+  --target org.example.host --native-lib example --host-library libexamplehost.so \
+  --microg microg-sign-in-v1
+```
+
+Omit the two host options to preserve the current settings during a rename. Pass `none` explicitly
+to clear either. The default is an empty requirements list. Choose a profile only when the
+module already implements the corresponding runtime integration.
+
+| Requirement | Checked host configuration |
+| --- | --- |
+| `microg-sign-in-v1` | Module-scoped provider and certificate |
+| `microg-legacy-v1` | Companion-scoped package and certificate |
+| `microg-credentials-v1` | Legacy fields and credential provider permission |
+| `microg-play-games-v1` | Module-scoped Games and Identity flags, certificate and provider permission |
+
+For a declared integration, add `--google-companion /absolute/companion.apk` to the packaging
+command. The tool checks the companion package, signing pin and service declarations. It also
+checks publisher identity, package visibility, profile fields and the exact final manifest bytes.
+Install the verified companion separately. Run the relevant sign-in, cancel and retry flows on a
+device. A CI packaging pass covers the owned host fixture and cannot prove a real account login.
+
+## Publishing and caching
+
+The Android workflow exercises an owned application and split on pushes and pull requests.
+Push builds check both build modes and a pinned MicroG fixture. Pull requests use a disposable
+identity in an isolated copy. The template itself has publishing disabled by default. In a
+configured project set the repository variable `PUBLISH_MODULE=true` to publish the verified
+native `app-release.apk` under `module-<full commit SHA>` on successful main pushes.
+The release title uses the Android version. Existing releases are immutable.
+
+Keep `WORKSHOP_VARIANTS` empty for private distribution. For a public edition, register its
+package, release assets, publisher identity and supported profile in the
+[Workshop catalog](https://github.com/Jordan231111/ae-patch-verifier/blob/main/docs/packaging.md)
+before setting that variable to space-separated variant IDs. The publication job notifies
+Workshop directly. Workshop checks the release and requirements independently. Unknown features
+fail closed and the previous verified download stays available.
+
+A new game, changed module bytes (including the descriptor), runtime, host adapter, signing
+identity or companion compatibility revision invalidates the bundle. A compatible companion
+refresh, UI edit or repeat download can reuse it. The packager signs independent splits
+concurrently and stores completed APKs without recompressing them. Only the named stored
+original can use linked ZIP entries. The local header, bounds, CRC and expected SHA-256
+must all match.

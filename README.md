@@ -77,3 +77,5 @@ public static float textScale() {
 | Prepare a change | [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) |
 
 The repository uses [CC BY-NC-ND 4.0](LICENSE). The license does not itself grant permission to distribute modified versions. See the [license terms](https://creativecommons.org/licenses/by-nc-nd/4.0/).
+
+[Host requirements and Workshop publication](docs/LSPATCH_NONROOT.md#declaring-what-the-host-needs)

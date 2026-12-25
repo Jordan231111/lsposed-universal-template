@@ -20,11 +20,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New directory for this isolated QA build")
     parser.add_argument("--java-only", action="store_true", help="Build the Java-only module and host")
+    parser.add_argument("--google-companion", type=Path, help="Exercise MicroG preparation on the owned host")
+    parser.add_argument("--profile", default="microg-sign-in-v1")
     args = parser.parse_args()
-    build(args.output.resolve(), signing_environment(), args.java_only)
+    build(args.output.resolve(), signing_environment(), args.java_only, args.google_companion, args.profile)
 
 
-def build(work, signing, java_only=False):
+def build(work, signing, java_only=False, companion=None, profile="microg-sign-in-v1"):
     work.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:12]
     package = "org.template.audit.run" + run_id
@@ -127,7 +129,9 @@ public final class MainActivity extends Activity {
         return skipped
     shutil.copytree(ROOT, copy, ignore=ignore)
     run(sys.executable, copy / "tools/configure-template.py", "--package", module, "--name", "Template QA",
-        "--target", host, "--author", "Fixture", "--native-lib", "qa_runtime")
+        "--target", host, "--author", "Fixture", "--native-lib", "qa_runtime",
+        "--host-library", "none" if java_only else "libfixture_host.so",
+        "--microg", profile if companion else "none")
     extension = copy / "app/src/main/java" / module.replace(".", "/") / "ModuleFeatures.java"
     extension.write_text(extension.read_text().replace("public static void register() {", '''public static void register() {
         FeatureRegistry.register(FeatureRegistry.Feature.integer("qa_integer", "QA integer", 3, 1, 100));
@@ -142,7 +146,13 @@ public final class MainActivity extends Activity {
     run(copy / "gradlew", f"-Ptemplate.javaOnly={str(java_only).lower()}", ":app:assembleRelease", cwd=copy)
     release = copy / "app/build/outputs/apk/release/app-release.apk"
     run(sys.executable, copy / "tools/package-lspatch.py", "--module", release,
-        "--output", work / "fixture.apks", "--receipt", work / "bundle.json", *apks)
+        "--output", work / "fixture.apks", "--receipt", work / "bundle.json",
+        *(["--google-companion", companion.resolve()] if companion else []), *apks)
+    verified = json.loads((work / "bundle.json").read_bytes())
+    if verified["packaging_schema"] != 1 or len(verified["identities"]) != 2:
+        raise ValueError("Incomplete integration fixture")
+    if verified.get("google_auth", {}).get("profile") != (profile if companion else None):
+        raise ValueError("Fixture host profile differs")
     receipt = {"host_package": host, "module_package": module, "activity": "org.template.audit.host.MainActivity",
                "java_only": java_only, "bundle": str(work / "fixture.apks"), "module": str(release),
                "originals": list(map(str, apks))}

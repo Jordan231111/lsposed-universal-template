@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import module_contract
 import json
 from pathlib import Path
 import re
@@ -150,6 +151,19 @@ def configure(args: argparse.Namespace) -> str:
     target_reference = rf"\b{re.escape(old_native)}\b(?!\.cpp\b|\s*\()"
     plan(cmake, re.sub(target_reference, native, cmake_text))
 
+    for kind in ("native", "javaOnly"):
+        path = ROOT / f"app/src/{kind}/assets/packaging.json"
+        descriptor = module_contract.parse(path.read_bytes())
+        descriptor.update(module=new_package, target=targets[0] if len(targets) == 1 else targets)
+        descriptor["native"]["module"] = f"lib{native}.so" if kind == "native" else None
+        if args.host_library is not None:
+            descriptor["native"]["host"] = None if args.host_library == "none" else args.host_library
+        if args.microg is not None:
+            descriptor["requires"] = [] if args.microg == "none" else [args.microg]
+        encoded = json.dumps(descriptor, indent=2) + "\n"
+        module_contract.parse(encoded.encode())
+        plan(path, encoded)
+
     plan(metadata / "scope.list", "\n".join(targets) + "\n")
     text = edits[prop]
     for key, value in (("id", new_package), ("name", name), ("author", author)):
@@ -200,6 +214,9 @@ def main() -> None:
     parser.add_argument("--author", default="YourName")
     parser.add_argument("--old-package", help="Current namespace; defaults to app/build.gradle.kts")
     parser.add_argument("--native-lib", help="New native library short name; defaults to the current name")
+    parser.add_argument("--host-library", help="Required ARM64 library filename, or none")
+    parser.add_argument("--microg", choices=("none", *module_contract.PROFILES),
+                        help="Reviewed host profile. Omit to preserve the current requirement.")
     args = parser.parse_args()
     try:
         native = configure(args)

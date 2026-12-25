@@ -9,6 +9,9 @@ android {
     compileSdk = 37
     ndkVersion = "30.0.16248370"
 
+    // Each build carries exactly one descriptor, including Java-only builds.
+    sourceSets.getByName("main").assets.srcDir(if (javaOnly) "src/javaOnly/assets" else "src/native/assets")
+
     defaultConfig {
         applicationId = "com.template.lsposed"
         // Match Vector/LSPatch's Android 9 runtime floor; compileSdk is a build-time requirement.
