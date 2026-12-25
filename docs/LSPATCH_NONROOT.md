@@ -143,3 +143,13 @@ A release notification waits for a permanent, verified file. The initial respons
 queue work. The monitor follows that exact edition and request key for up to 30 minutes.
 A failed job, changed request or timeout fails the notification and leaves the previous
 download available. Rerun the notification after resolving the build failure.
+
+## Commit-pinned APKs
+
+Before publishing, the [release identity check](../.github/actions/verify-release/action.yml)
+compares the signed APK with the checkout. It checks the Android package, version name and
+code against the packaged LSPosed properties, matches the module entry and scope to
+source, and requires the embedded Git revision to equal the build commit. A flavor can
+supply the `metadata` directory while sharing scope files with the main source set.
+A changed release tag alone does not establish the origin of an APK. Build from the
+clean commit and keep previous releases immutable.
