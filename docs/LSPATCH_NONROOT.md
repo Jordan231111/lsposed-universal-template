@@ -128,3 +128,18 @@ refresh, UI edit or repeat download can reuse it. The packager signs independent
 concurrently and stores completed APKs without recompressing them. Only the named stored
 original can use linked ZIP entries. The local header, bounds, CRC and expected SHA-256
 must all match.
+
+## Sharing the validator
+
+The template owns the parser, checkout verification and publication monitor. From a clean,
+committed copy of this template, run `python3 tools/pin-workshop.py /path/to/game/tools --host --notify`
+to pin a consumer to this revision. Omit `--host` for projects without local packaging.
+Omit `--notify` for private distribution. Review the generated client and lock together.
+Only checkout-selected code runs. Each tool is verified by SHA-256 before use, including
+cached files. For offline use set `WORKSHOP_TOOLS_DIR` to a checkout of the locked tools.
+The local cache lives under `~/.cache/lsposed-workshop/<revision>`.
+
+A release notification waits for a permanent, verified file. The initial response can
+queue work. The monitor follows that exact edition and request key for up to 30 minutes.
+A failed job, changed request or timeout fails the notification and leaves the previous
+download available. Rerun the notification after resolving the build failure.

@@ -114,6 +114,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/shared-android-signing.p12"
 
   publish:
+    timeout-minutes: 40
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PUBLISH_MODULE == 'true'
     runs-on: ubuntu-latest

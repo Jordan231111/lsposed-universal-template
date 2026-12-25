@@ -67,3 +67,64 @@ class ContractTests(unittest.TestCase):
                 path.write_bytes(damaged)
                 with self.assertRaises(ValueError):
                     check(path, module, expected)
+
+
+class ProjectContracts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.meta = self.root / "app/src/main/resources/META-INF/xposed"
+        self.meta.mkdir(parents=True)
+        self.package = "com.example.module"
+        self.policy = dict(profile="microg-legacy-v1", host="libgame.so", library="libmodule.so")
+        for filename, content in {
+            "java_init.list": self.package + ".Entry",
+            "module.prop": "id=" + self.package + "\nminApiVersion=102\ntargetApiVersion=102",
+            "scope.list": "com.example.game"
+        }.items():
+            (self.meta / filename).write_text(content)
+
+    def module(self, java=False, *, native=None, profile=None):
+        doc = dict(schema=1, module=self.package, target="com.example.game",
+                   runtime=contract.RUNTIME, architecture="arm64-v8a",
+                   requires=[profile or self.policy["profile"]],
+                   native=dict(host=self.policy["host"], module=None if java else self.policy["library"]))
+        path = self.root / "app/src" / ("javaOnly" if java else "main") / "assets/packaging.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc))
+        apk = self.root / ("java.apk" if java else "native.apk")
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.write(path, contract.ENTRY)
+            for f in self.meta.iterdir():
+                archive.write(f, "META-INF/xposed/" + f.name)
+            include_library = native if native is not None else not java
+            if include_library:
+                archive.writestr("lib/arm64-v8a/libmodule.so", b"fixture")
+        return apk
+
+    def test_auto_detection_is_only_for_explicitly_supported_local_modes(self):
+        regular, java = self.module(), self.module(True)
+        for apk, mode in [(regular, False), (java, True)]:
+            checksum = contract.verify_project(apk, self.root, java_only=mode, **self.policy)
+            self.assertEqual(checksum, contract.verify_project(apk, self.root, java_only=None, **self.policy))
+            with self.assertRaises(ValueError):
+                contract.verify_project(apk, self.root, java_only=not mode, **self.policy)
+        with self.assertRaises(ValueError):
+            contract.verify_project(java, self.root, **self.policy)
+
+    def test_invalid_native_payload_and_source_mismatch(self):
+        for java in (True, False):
+            with self.assertRaises(ValueError):
+                contract.verify_project(self.module(java, native=java), self.root, java_only=java, **self.policy)
+        apk = self.module()
+        (self.meta / "scope.list").write_text("com.other.target")
+        with self.assertRaisesRegex(ValueError, "differs from checkout"):
+            contract.verify_project(apk, self.root, **self.policy)
+
+    def test_private_profile_cannot_enable_public_producer(self):
+        private = dict(self.policy, profile="private-fixture-v1")
+        apk = self.module(profile=private["profile"])
+        self.assertEqual(len(contract.verify_project(apk, self.root, **private)), 64)
+        with self.assertRaisesRegex(ValueError, "Unsupported host integration"):
+            contract.read_module(apk, self.package)
