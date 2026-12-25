@@ -89,8 +89,15 @@ class PrepareGoogleAuth {
         try (var zip = new ZipFile(patched.toFile())) {
             var config = JsonParser.parseString(new String(zip.getInputStream(zip.getEntry("assets/lspatch/config.json"))
                     .readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
-            if (!digest("SHA-256", HexFormat.of().parseHex(config.get("originalSignature").getAsString()))
-                    .equals(digest("SHA-256", publisher))) throw new IllegalStateException("LSPatch publisher identity differs");
+            var embedded = config.get("originalSignature");
+            boolean stock = profile.equals("microg-credentials-v1");
+            if (config.get("sigBypassLevel").getAsInt() != (stock ? 0 : 2))
+                throw new IllegalStateException("Unexpected loader signature mode");
+            if (embedded == null || embedded.isJsonNull() || embedded.getAsString().isEmpty()) {
+                if (!stock) throw new IllegalStateException("Missing publisher identity");
+            } else if (!MessageDigest.isEqual(HexFormat.of().parseHex(embedded.getAsString()), publisher)) {
+                throw new IllegalStateException("LSPatch publisher identity differs");
+            }
             var replacement = config.get("gmsReplacementPackage");
             if (replacement != null && !replacement.isJsonNull() && !replacement.getAsString().isEmpty())
                 throw new IllegalStateException("Conflicting authentication routing");

@@ -36,7 +36,7 @@ It normalizes filenames from manifest split identities and orders the base first
 The tool then:
 
 1. Verifies modern metadata, the module's signer, and the configured keystore certificate.
-2. Uses the integrity-pinned patcher, embedded module mode and explicit signature level 2.
+2. Uses the integrity-pinned patcher, embedded module mode and the checked profile signature mode.
 3. Checks that the exact package/version/split composition is preserved.
 4. Aligns uncompressed native ZIP entries for 16 KiB pages when needed, re-signs with alignment
    preserved, and verifies every final signer and alignment.
@@ -97,7 +97,7 @@ module already implements the corresponding runtime integration.
 | --- | --- |
 | `microg-sign-in-v1` | Module-scoped provider and certificate |
 | `microg-legacy-v1` | Companion-scoped package and certificate |
-| `microg-credentials-v1` | Legacy fields and credential provider permission |
+| `microg-credentials-v1` | Legacy fields and credential provider permission with normal platform signatures |
 | `microg-play-games-v1` | Module-scoped Games and Identity flags, certificate and provider permission |
 
 For a declared integration, add `--google-companion /absolute/companion.apk` to the packaging

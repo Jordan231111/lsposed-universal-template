@@ -120,7 +120,7 @@ def stored_original_digest(path, entry):
         return digest.hexdigest()
 
 
-def verify_embedded(base, module_hash, original_hash, module_package=None):
+def verify_embedded(base, module_hash, original_hash, module_package=None, signature_level=2):
     with zipfile.ZipFile(base) as archive:
         names = archive.namelist()
         config_name = "assets/lspatch/config.json"
@@ -133,7 +133,7 @@ def verify_embedded(base, module_hash, original_hash, module_package=None):
         config = json.loads(archive.read(config_name))
         loader = config.get("lspConfig") if isinstance(config, dict) else None
         if (not isinstance(loader, dict) or loader.get("VERSION_CODE") != 487 or loader.get("API_CODE") != 102
-                or config.get("useManager") is not False or config.get("sigBypassLevel") != 2
+                or config.get("useManager") is not False or config.get("sigBypassLevel") != signature_level
                 or config.get("debuggable") is not False):
             raise ValueError("Unexpected LSPatch build or embedded configuration")
         for name, expected in ((original, original_hash), (modules[0], module_hash)):
@@ -200,6 +200,8 @@ def main():
         raise ValueError("Supply --google-companion exactly when the descriptor requires MicroG")
     if companion and (signer(companion) != expected or apk_identity(companion)[0] != "app.revanced.android.gms"):
         raise ValueError("Unexpected companion signer or package")
+    # The credential provider profile leaves platform package signatures untouched.
+    signature_level = 0 if doc["requires"] == ["microg-credentials-v1"] else 2
     originals = {split: path for path, (_, _, split) in zip(inputs, identities)}
     library = doc["native"]["host"]
     found = library is None
@@ -236,7 +238,7 @@ def main():
                 sign(original, final)
             else:
                 run("java", "-cp", jar, ROOT / "tools/RunLspatch.java", jar, key, "-m", module, "-o",
-                    patched, "-l", "2", original, env=env)
+                    patched, "-l", str(signature_level), original, env=env)
                 candidate, = patched.glob("*-lspatched.apk")
                 if companion:
                     directory = stage / "host"
@@ -257,7 +259,7 @@ def main():
                     sign(candidate, final)
                 else:
                     candidate.replace(final)
-                verify_embedded(final, module_hash, original_hash, module_package)
+                verify_embedded(final, module_hash, original_hash, module_package, signature_level)
             run("zipalign", "-c", "-P", "16", "4", final)
             if signer(final) != expected or apk_identity(final) != identity:
                 raise ValueError("Patched APK signer, package, version or split changed")
@@ -275,7 +277,7 @@ def main():
                 raise ValueError("Bundle members or CRC validation failed")
         receipt = {"module_sha256": module_hash, "original_base_sha256": original_hash, "bundle_sha256": digest(bundle),
                    "certificate_sha256": expected, "packaging_schema": doc["schema"], "requirements_sha256": requirements_digest,
-                   "identities": ordered, "patcher": "LSPatch 1.2 build 487", "signature_level": 2, "zip_alignment": 16384}
+                   "identities": ordered, "patcher": "LSPatch 1.2 build 487", "signature_level": signature_level, "zip_alignment": 16384}
         if results[0][1]:
             receipt["google_auth"] = results[0][1]
         publish_bundle(bundle, output, receipt_path, receipt)

@@ -153,6 +153,9 @@ public final class MainActivity extends Activity {
         raise ValueError("Incomplete integration fixture")
     if verified.get("google_auth", {}).get("profile") != (profile if companion else None):
         raise ValueError("Fixture host profile differs")
+    expected_level = 0 if companion and profile == "microg-credentials-v1" else 2
+    if verified["signature_level"] != expected_level:
+        raise ValueError("Fixture signature mode differs")
     receipt = {"host_package": host, "module_package": module, "activity": "org.template.audit.host.MainActivity",
                "java_only": java_only, "bundle": str(work / "fixture.apks"), "module": str(release),
                "originals": list(map(str, apks))}
