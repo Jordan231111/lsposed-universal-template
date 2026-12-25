@@ -105,13 +105,18 @@ class PrepareGoogleAuth {
         }
         var root = root(xml);
         if (!target.equals(attribute(root, null, "package"))) throw new IllegalStateException("Wrong host");
-        var app = single(root, "application", false);
+        var app = single(root, "application");
         for (var item : values.entrySet()) {
             int type = item.getValue() instanceof String ? NodeVisitor.TYPE_STRING : NodeVisitor.TYPE_INT_BOOLEAN;
             metadata(app, item.getKey(), type, item.getValue());
         }
         String permission = "android.permission.CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS";
-        ensureNamed(single(root, "queries", true), "package", provider);
+        // Manifest mergers may keep multiple queries blocks. Preserve all of them.
+        if (!visible(root, provider)) {
+            var queries = root.children.stream().filter(n -> "queries".equals(n.name)).findFirst()
+                    .orElseGet(() -> (Axml.Node) root.child(null, "queries"));
+            ensureNamed(queries, "package", provider);
+        }
         if (credentials) ensureNamed(root, "uses-permission", permission);
         AxmlWriter writer = new AxmlWriter();
         xml.accept(writer);
@@ -120,10 +125,10 @@ class PrepareGoogleAuth {
         new AxmlReader(manifest).accept(check);
         var result = root(check);
         if (!target.equals(attribute(result, null, "package"))
-                || !hasName(single(result, "queries", false), "package", provider)
+                || !visible(result, provider)
                 || (credentials && !hasName(result, "uses-permission", permission)))
             throw new IllegalStateException("Incomplete host visibility or permissions");
-        var finalApp = single(result, "application", false);
+        var finalApp = single(result, "application");
         for (var item : values.entrySet()) {
             var nodes = finalApp.children.stream().filter(n -> "meta-data".equals(n.name)
                     && item.getKey().equals(attribute(n, ANDROID, "name"))).toList();
@@ -149,9 +154,13 @@ class PrepareGoogleAuth {
             parent.child(null, element).attr(ANDROID, "name", 0x01010003, NodeVisitor.TYPE_STRING, name);
     }
 
-    private static Axml.Node single(Axml.Node parent, String name, boolean create) {
+    private static boolean visible(Axml.Node root, String provider) {
+        return root.children.stream().filter(n -> "queries".equals(n.name))
+                .anyMatch(n -> hasName(n, "package", provider));
+    }
+
+    private static Axml.Node single(Axml.Node parent, String name) {
         var nodes = parent.children.stream().filter(n -> name.equals(n.name)).toList();
-        if (nodes.isEmpty() && create) return (Axml.Node) parent.child(null, name);
         if (nodes.size() != 1) throw new IllegalStateException("Expected one " + name);
         return nodes.get(0);
     }
