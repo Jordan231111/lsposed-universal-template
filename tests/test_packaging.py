@@ -17,6 +17,31 @@ SPEC.loader.exec_module(PACKAGING)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_service_process_requires_explicit_build_and_private_process(self):
+        base = ("org.example.game", "100", "")
+        arm = (*base[:2], "config.arm64_v8a")
+        option = [*base[:2], "org.example.Helper", ":helper"]
+        self.assertIsNone(PACKAGING.service_policy(None, [base]))
+        self.assertEqual(PACKAGING.service_policy(option, [arm, base]), {
+            "package": base[0], "versionCode": "100", "service": option[2],
+            "process": ":helper", "isolatedProcess": False, "exported": False})
+        for identities in ([base], [base, arm, (*base[:2], "config.x86")]):
+            with self.subTest(identities=identities), self.assertRaises(ValueError):
+                PACKAGING.service_policy(option, identities)
+        for index, value in ((0, "org.other.game"), (1, "101"), (2, ".*"), (3, "shared"), (3, ":")):
+            changed = option.copy()
+            changed[index] = value
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                PACKAGING.service_policy(changed, [base, arm])
+
+    def test_service_process_and_companion_are_mutually_exclusive(self):
+        result = subprocess.run([sys.executable, ROOT / "tools/package-lspatch.py", "--module", "app.apk",
+            "--output", "out.apks", "--google-companion", "companion.apk", "--service-process-compat",
+            "org.example.game", "100", "org.example.Helper", ":helper", "base.apk"],
+            text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not allowed with argument", result.stderr)
+
     def test_output_paths_must_name_distinct_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

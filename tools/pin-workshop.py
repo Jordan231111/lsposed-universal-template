@@ -8,7 +8,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ("package-lspatch.py", "download-lspatch.sh", "RunLspatch.java", "shared_signing.py",
-        "PrepareGoogleAuth.java", "RepackLspatch.java")
+        "PrepareGoogleAuth.java", "PrepareServiceProcess.java", "RepackLspatch.java")
 
 
 def git(*args):

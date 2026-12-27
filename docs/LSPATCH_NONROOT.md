@@ -25,6 +25,18 @@ python3 tools/package-lspatch.py \
 
 Missing or partial signing configuration fails before an output is replaced.
 
+### Service process compatibility
+
+For an embedded ARM64 build, a trusted caller can supply
+`--service-process-compat PACKAGE CODE SERVICE PROCESS` with the exact package, version
+code, fully qualified service class and a private process name such as `:helper`.
+This option requires one enabled, exported, isolated service with no existing process,
+children or additional attributes. The helper runs separately with the app UID and
+its permissions. The producer sets `exported=false` to restrict calls to the same UID.
+It verifies the signed outer manifest and records its digest and service settings in
+`service_process`. The embedded original stays byte-identical. Omit the option to keep
+the default handling. Companion profiles cannot select this option.
+
 ## Input and output contracts
 
 Use original unpatched base/splits from one package, versionCode and required device configuration.

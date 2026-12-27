@@ -61,6 +61,19 @@ def validate_identities(identities):
         raise ValueError("Invalid split identity")
 
 
+def service_policy(option, identities):
+    if option is None:
+        return None
+    package, code, owner, process = option
+    if ((package, code) != identities[0][:2] or (package, code, "config.arm64_v8a") not in identities
+            or any(split in {"config.armeabi_v7a", "config.x86", "config.x86_64"} for _, _, split in identities)
+            or not re.fullmatch(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", owner, re.ASCII)
+            or not re.fullmatch(r":[a-z][a-z0-9_]*", process)):
+        raise ValueError("Service compatibility requires the selected ARM64 build, service and private process")
+    return {"package": package, "versionCode": code, "service": owner, "process": process,
+            "isolatedProcess": False, "exported": False}
+
+
 def check_destination(path, protected):
     if path.is_dir():
         raise ValueError(f"Expected an output file: {path}")
@@ -158,7 +171,10 @@ def main():
     parser.add_argument("--module", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--receipt", type=Path)
-    parser.add_argument("--google-companion", type=Path, help="Signed MicroG companion for this host's Google sign-in")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--google-companion", type=Path, help="Signed MicroG companion for this host's Google sign-in")
+    profile.add_argument("--service-process-compat", nargs=4, metavar=("PACKAGE", "CODE", "SERVICE", "PROCESS"),
+                         help="Run one reviewed isolated service privately under the app UID")
     parser.add_argument("apks", nargs="+", type=Path, help="Original unpatched base and every required split")
     args = parser.parse_args()
     module, output = args.module.resolve(), args.output.resolve()
@@ -191,6 +207,7 @@ def main():
     with ThreadPoolExecutor(max_workers=4) as pool:
         identities = list(pool.map(apk_identity, inputs))
         validate_identities(identities)
+        service = service_policy(args.service_process_compat, identities)
         publishers = set(pool.map(signer, inputs))
     if len(publishers) != 1:
         raise ValueError("Original base and splits must share one verified signing identity")
@@ -258,6 +275,16 @@ def main():
                         if archive.read("AndroidManifest.xml") != manifest.read_bytes():
                             raise ValueError("Final host authentication manifest differs")
                     auth.update(companion_sha256=digest(companion), manifest_sha256=digest(manifest))
+                elif service:
+                    manifest = stage / "AndroidManifest.xml"
+                    run("java", "-cp", jar, ROOT / "tools/PrepareServiceProcess.java", candidate, manifest,
+                        target_package, service["service"], service["process"])
+                    run("java", "-cp", jar, ROOT / "tools/RepackLspatch.java", candidate, original, final,
+                        key, "AndroidManifest.xml", manifest, env=env)
+                    with zipfile.ZipFile(final) as archive:
+                        if archive.read("AndroidManifest.xml") != manifest.read_bytes():
+                            raise ValueError("Final service manifest differs")
+                    service["manifest_sha256"] = digest(manifest)
                 elif subprocess.run(["zipalign", "-c", "-P", "16", "4", str(candidate)], capture_output=True).returncode:
                     sign(candidate, final)
                 else:
@@ -283,6 +310,8 @@ def main():
                    "identities": ordered, "patcher": "LSPatch 1.2 build 487", "signature_level": signature_level, "zip_alignment": 16384}
         if results[0][1]:
             receipt["google_auth"] = results[0][1]
+        if service:
+            receipt["service_process"] = service
         publish_bundle(bundle, output, receipt_path, receipt)
     print(json.dumps({"bundle": str(output), **receipt}, indent=2))
 
