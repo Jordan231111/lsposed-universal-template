@@ -90,8 +90,8 @@ jobs:
         if: github.event_name == 'push'
         run: |
           file="$RUNNER_TEMP/companion.apk"
-          curl -fsSL --retry 3 -o "$file" https://github.com/Jordan231111/MicroG-RE/releases/download/7.6.4/microg-7.6.4-icon-arm64-v8a.apk
-          echo "a074e6b149806863b704f4aedd942b66308258dfff0dec05d0a0ef746208e08d  $file" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$file" https://github.com/Jordan231111/MicroG-RE/releases/download/8.0.2/microg-8.0.2-icon-arm64-v8a.apk
+          echo "71957e6170e80d8e7d6567d3f1ad72531227206719cf942bb9aa314a7a86833a  $file" | sha256sum -c -
           for profile in microg-sign-in-v1 microg-play-games-v1 microg-credentials-v1 microg-legacy-v1; do
             python3 tests/device/build_embedded_fixture.py --output "$RUNNER_TEMP/$profile" \
               --google-companion "$file" --profile "$profile" || {
