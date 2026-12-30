@@ -21,12 +21,12 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New directory for this isolated QA build")
     parser.add_argument("--java-only", action="store_true", help="Build the Java-only module and host")
     parser.add_argument("--google-companion", type=Path, help="Exercise MicroG preparation on the owned host")
-    parser.add_argument("--profile", default="microg-sign-in-v1")
+    parser.add_argument("--profile", default="microg-sign-in-v2")
     args = parser.parse_args()
     build(args.output.resolve(), signing_environment(), args.java_only, args.google_companion, args.profile)
 
 
-def build(work, signing, java_only=False, companion=None, profile="microg-sign-in-v1"):
+def build(work, signing, java_only=False, companion=None, profile="microg-sign-in-v2"):
     work.mkdir(parents=True, exist_ok=False)
     run_id = uuid.uuid4().hex[:12]
     package = "org.template.audit.run" + run_id
@@ -159,7 +159,7 @@ public final class MainActivity extends Activity {
         raise ValueError("Incomplete integration fixture")
     if verified.get("google_auth", {}).get("profile") != (profile if companion else None):
         raise ValueError("Fixture host profile differs")
-    expected_level = 0 if companion and profile == "microg-credentials-v1" else 2
+    expected_level = 0 if companion and profile == "microg-credentials-v2" else 2
     if verified["signature_level"] != expected_level:
         raise ValueError("Fixture signature mode differs")
     receipt = {"host_package": host, "module_package": module, "activity": "org.template.audit.host.MainActivity",
